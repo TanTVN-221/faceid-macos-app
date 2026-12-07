@@ -10,7 +10,7 @@ Brave Guard hides Brave’s windows and asks you to unlock them before you retur
 
 You’ll need **macOS 13 or later** and **Brave Stable**, the regular release of the browser. The packaged installer is for **Apple silicon** Macs. To check yours, open **Apple menu → About This Mac** and look for an Apple M-series chip.
 
-If you have the source folder instead of a disk image, follow [Build from source](#build-from-source) first.
+[Download BraveGuard.dmg for Apple silicon (v0.6.12 pre-release)](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.6.12/BraveGuard.dmg). The [release page](https://github.com/TanTVN-221/faceid-macos-app/releases/tag/v0.6.12) lists the installer under **Assets**. If you prefer to build the app yourself, follow [Build from source](#build-from-source).
 
 1. Open `BraveGuard.dmg` and drag **Brave Guard** into **Applications**. If you’re updating, choose **Quit Brave Guard…** from the shield menu first, then choose **Replace** when Finder asks.
 2. Open **Brave Guard** from Applications. Use Touch ID or your Mac login password to open its settings. macOS asks again each time you reopen the settings window.
