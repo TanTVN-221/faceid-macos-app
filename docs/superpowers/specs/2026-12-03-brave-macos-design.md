@@ -18,7 +18,7 @@ Chế độ ẩn là đề xuất cho bản đầu. Brave có thể xuất hiệ
 
 ## Các mốc triển khai
 
-Ngưỡng nghiệm thu đề xuất cho mốc 1 là khung cửa sổ có thể xuất hiện thoáng qua, nhưng nếu đọc được tiêu đề tab, địa chỉ trang hoặc nội dung trước khi xác thực thì phép thử thất bại. Đây là quyết định cần chủ máy xác nhận. Dùng trang thử với chuỗi dễ nhận biết và xem lại bản ghi màn hình theo từng khung hình cho từng đường mở. Kết quả trên máy thử chỉ mô tả các trường hợp đã đo.
+Ngưỡng nghiệm thu đã được chủ máy xác nhận cho mốc 1 là khung cửa sổ có thể xuất hiện thoáng qua, nhưng nếu đọc được tiêu đề tab, địa chỉ trang hoặc nội dung trước khi xác thực thì phép thử thất bại. Dùng trang thử với chuỗi dễ nhận biết và xem lại bản ghi màn hình theo từng khung hình cho từng đường mở. Kết quả trên máy thử chỉ mô tả các trường hợp đã đo.
 
 | Mốc | Cách làm | Điều kiện hoàn thành |
 |---|---|---|

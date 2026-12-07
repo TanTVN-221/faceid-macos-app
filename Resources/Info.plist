@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.javis.BraveGuard</string>
+<key>CFBundleDevelopmentRegion</key><string>vi</string>
+<key>CFBundleName</key><string>Brave Guard</string>
+<key>CFBundleDisplayName</key><string>Brave Guard</string>
+<key>CFBundleExecutable</key><string>BraveGuard</string>
+<key>CFBundleVersion</key><string>26</string>
+<key>CFBundleShortVersionString</key><string>0.6.12</string>
+<key>CFBundleIconFile</key><string>BraveGuard.icns</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+
+<key>LSMultipleInstancesProhibited</key><true/>
+<key>NSCameraUsageDescription</key><string>Quét khuôn mặt trên Mac khi đăng ký mẫu hoặc khi bạn bật tự quét để mở Brave.</string>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+</dict></plist>

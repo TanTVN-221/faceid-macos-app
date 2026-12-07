@@ -1,0 +1,310 @@
+import AVFoundation
+import AppKit
+import LocalAuthentication
+import LocalAuthenticationEmbeddedUI
+import Security
+
+@MainActor private final class FixtureCamera: FrameCapture {
+    var receive: ((CameraSample) -> Void)?
+    var starts = 0
+    func start(seconds: UInt64?, receive: @escaping (CameraSample) -> Void) {
+        starts += 1
+        self.receive = receive
+    }
+    func stop() { receive = nil }
+}
+
+private final class FixtureAuth: LAContext, @unchecked Sendable {
+    var answer: ((Bool, Error?) -> Void)?
+    var reason = ""
+    var count = 0
+    var evaluatedWithVisibleIcon = false
+    var touchAvailable = true
+    var touchAnswer: ((Bool, Error?) -> Void)?
+    override var biometryType: LABiometryType { touchAvailable ? .touchID : .none }
+    override func canEvaluatePolicy(_ policy: LAPolicy, error: NSErrorPointer) -> Bool {
+        policy != .deviceOwnerAuthenticationWithBiometrics || touchAvailable
+    }
+    override func invalidate() { touchAnswer = nil }
+    override func evaluatePolicy(_ policy: LAPolicy, localizedReason: String,
+                                 reply: @escaping (Bool, Error?) -> Void) {
+        if policy == .deviceOwnerAuthenticationWithBiometrics {
+            evaluatedWithVisibleIcon = MainActor.assumeIsolated {
+                func containsIcon(_ view: NSView) -> Bool {
+                    if let icon = view as? LAAuthenticationView {
+                        let size = icon.convert(icon.bounds, to: nil).size
+                        return icon.context === self && icon.controlSize == .mini
+                            && icon.window?.isKeyWindow == true && size == icon.fittingSize
+                            && size.width <= 26 && size.height <= 26
+                            && !icon.isHiddenOrHasHiddenAncestor && !icon.visibleRect.isEmpty
+                    }
+                    return view.subviews.contains(where: containsIcon)
+                }
+                return NSApp.windows.filter { $0.title == "Mở khóa Brave" && $0.isVisible }
+                    .compactMap(\.contentView).contains(where: containsIcon)
+            }
+            touchAnswer = reply
+            return
+        }
+        count += 1
+        reason = localizedReason
+        answer = reply
+    }
+}
+
+private struct ProbeFailure: Error { let step: String }
+
+/// Exercises the actual guard with a dedicated windowed fixture process and deterministic camera/auth inputs.
+@main enum UnlockProbe {
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        Task { @MainActor in
+            do { try await verify(); print("PASS · parallel Touch ID and face, either wins, stale callbacks, first mismatch, four-digit PIN and cooldown, ten-second deadline, Mac fallback, no camera, cancel, stale frames, empty library"); exit(0) }
+            catch { print("FAIL", error); exit(1) }
+        }
+        app.run()
+    }
+
+    @MainActor static func wait(_ step: String, until predicate: () -> Bool) async throws {
+        for _ in 0..<150 {
+            if predicate() { return }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        throw ProbeFailure(step: step)
+    }
+
+    @MainActor static func verify() async throws {
+        let suite = "local.javis.unlock-test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        let library = FaceLibrary(service: suite)
+        defer {
+            for face in (try? library.list()) ?? [] { try? library.delete(face.id) }
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let target = "local.javis.GuardBrowserFixture"
+        defaults.set([target], forKey: "protectedApplications")
+        defaults.set(true, forKey: "faceUnlockEnabled")
+        let side = FacePrint.side
+        let a = FacePrint(pixels: (0..<side*side).map { UInt8(($0 % side) % 8 < 4 ? 40 : 180) })!
+        let b = FacePrint(pixels: (0..<side*side).map { UInt8(($0 / side) % 8 < 4 ? 40 : 180) })!
+        let saved = try library.save(FaceProfile(samples: [a,a,a])!, name: "Fixture", pin: FacePIN("0123")!)
+        let second = try library.save(FaceProfile(samples: [a,a,a])!, name: "Other", pin: FacePIN("8542")!)
+        let camera = FixtureCamera()
+        let system = FixtureAuth()
+        var pid: pid_t = -1
+        let guardApp = GuardApp(defaults: defaults, protectedBundleID: target, faceLibrary: library, makeUnlockCapture: { camera },
+                                makeAuthContext: { system }, tracksProcess: { $0.processIdentifier == pid })
+        guardApp.applicationDidFinishLaunching(Notification(name: .init("probe")))
+        let exe = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+            .appendingPathComponent("BrowserFixture.app/Contents/MacOS/BrowserFixture")
+        let child = Process()
+        child.executableURL = exe
+        child.standardOutput = FileHandle.nullDevice
+        child.standardError = FileHandle.nullDevice
+        try child.run()
+        pid = child.processIdentifier
+        defer { if child.isRunning { child.terminate(); child.waitUntilExit() } }
+        try await wait("cold launch starts camera") { camera.receive != nil }
+        guard let brave = NSRunningApplication(processIdentifier: pid) else { throw ProbeFailure(step: "process vanished") }
+        try await wait("locked window hidden") { brave.isHidden }
+        func frames(_ sample: FacePrint) {
+            for _ in 0..<12 { camera.receive?(.frame(sample, "test")) }
+        }
+        func prompt() throws -> FaceUnlockPrompt {
+            guard let prompt = NSApp.windows.first(where: { $0.title == "Mở khóa Brave" && $0.isVisible })?.delegate as? FaceUnlockPrompt
+            else { throw ProbeFailure(step: "missing unlock prompt") }
+            return prompt
+        }
+        let preview = AVCaptureVideoPreviewLayer()
+        camera.receive?(.preview(preview))
+        try await wait("native preview mounted in scan dial") {
+            preview.superlayer != nil && preview.bounds.width == 190 && preview.bounds.height == 190
+        }
+        try await wait("Touch ID begins") { system.touchAnswer != nil }
+        guard system.evaluatedWithVisibleIcon else { throw ProbeFailure(step: "Touch ID evaluated without visible embedded icon") }
+        guard let lateTouch = system.touchAnswer else { throw ProbeFailure(step: "Touch ID not offered during camera scan") }
+        let livePrompt = try prompt()
+        await livePrompt.verifyPIN("0123", for: saved.id)
+        guard !guardApp.hasGrant(for: brave), !livePrompt.canUseSystem else { throw ProbeFailure(step: "early PIN grant") }
+        for _ in 0..<11 { camera.receive?(.frame(a, "test")) }
+        camera.receive?(.frame(a, "test", restarted: true))
+        guard !guardApp.hasGrant(for: brave), brave.isHidden, try prompt().progress == 1.0 / 12 else {
+            throw ProbeFailure(step: "dropped analysis must restart the consecutive match")
+        }
+        let matchingPrompt = try prompt()
+        for _ in 0..<11 { camera.receive?(.frame(a, "test")) }
+        guard matchingPrompt.outcome == true, camera.receive == nil else {
+            throw ProbeFailure(step: "successful scan shows confirmation and stops capture")
+        }
+        try await wait("match reveals Brave") { guardApp.hasGrant(for: brave) && !brave.isHidden }
+        guard system.count == 0, system.touchAnswer == nil else { throw ProbeFailure(step: "face did not cancel parallel Touch ID") }
+        guardApp.lockNow()
+        try await wait("relock hides") { brave.isHidden }
+        _ = brave.unhide()
+        _ = brave.activate(options: [.activateIgnoringOtherApps])
+        try await wait("reopen starts camera") { camera.receive != nil }
+        let staleFace = camera.receive
+        lateTouch(true, nil)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        guard brave.isHidden, !guardApp.hasGrant(for: brave), let touch = system.touchAnswer else {
+            throw ProbeFailure(step: "stale Touch ID reply or missing concurrent authentication")
+        }
+        touch(true, nil)
+        try await wait("Touch ID alone reveals Brave") { guardApp.hasGrant(for: brave) && !brave.isHidden }
+        guard camera.receive == nil else { throw ProbeFailure(step: "Touch ID left camera on") }
+        guardApp.lockNow()
+        guardApp.openBrave()
+        try await wait("embedded Touch ID ready on reopen") { system.touchAnswer != nil }
+        for _ in 0..<12 { staleFace?(.frame(a, "late")) }
+        guard !guardApp.hasGrant(for: brave), let cancelTouch = system.touchAnswer else {
+            throw ProbeFailure(step: "old camera granted the next request")
+        }
+        system.touchAnswer = nil
+        cancelTouch(false, nil)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        guard camera.receive != nil, !guardApp.hasGrant(for: brave) else { throw ProbeFailure(step: "cancelling Touch ID interrupted camera") }
+        for _ in 0..<5 { camera.receive?(.frame(a, "test")) }
+        camera.receive?(.frame(b, "transient mismatch"))
+        frames(a)
+        guard try prompt().outcome == true else { throw ProbeFailure(step: "missing success animation") }
+        guardApp.lockNow()
+        try await Task.sleep(nanoseconds: 400_000_000)
+        guard brave.isHidden, !guardApp.hasGrant(for: brave) else {
+            throw ProbeFailure(step: "relocking during confirmation must cancel the grant")
+        }
+        guardApp.openBrave()
+        let stale = camera.receive
+        frames(b)
+        let pinPrompt = try prompt()
+        guard pinPrompt.canUseSystem, pinPrompt.pinFaces.count == 2, camera.receive == nil,
+              system.count == 0, brave.isHidden else { throw ProbeFailure(step: "mismatch must offer both fallbacks") }
+        await pinPrompt.verifyPIN("8542", for: saved.id)
+        guard !guardApp.hasGrant(for: brave), pinPrompt.pinError.contains("chưa đúng") else { throw ProbeFailure(step: "wrong profile PIN") }
+        await pinPrompt.verifyPIN("0123", for: saved.id)
+        guard !guardApp.hasGrant(for: brave) else { throw ProbeFailure(step: "PIN cooldown ignored") }
+        try await Task.sleep(nanoseconds: 2_100_000_000)
+        await pinPrompt.verifyPIN("0123", for: saved.id)
+        try await wait("profile PIN reveals Brave") { guardApp.hasGrant(for: brave) && !brave.isHidden }
+        guard system.count == 0 else { throw ProbeFailure(step: "PIN required a second factor") }
+        guardApp.lockNow()
+        guardApp.openBrave()
+        let timed = try prompt()
+        let clock = ContinuousClock.now
+        camera.receive?(.preview(AVCaptureVideoPreviewLayer()))
+        for _ in 0..<19 {
+            camera.receive?(.frame(nil, "no face"))
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        try await wait("ten-second fallback") { timed.canUseSystem }
+        guard ContinuousClock.now - clock >= .seconds(10), ContinuousClock.now - clock < .seconds(12),
+              camera.receive == nil, timed.message.contains("10 giây"), brave.isHidden, system.count == 0
+        else { throw ProbeFailure(step: "missing or inaccurate no-face deadline") }
+        timed.useSystemAuthentication()
+        try await wait("explicit system fallback") { system.answer != nil && brave.isHidden }
+        system.answer?(true, nil)
+        system.answer = nil
+        try await wait("Mac reveals Brave") { guardApp.hasGrant(for: brave) && !brave.isHidden }
+        guardApp.lockNow()
+        guardApp.openBrave()
+        camera.receive?(.failed("Camera không khả dụng."))
+        guard try prompt().canUseSystem, camera.receive == nil else { throw ProbeFailure(step: "camera failure") }
+        try prompt().useSystemAuthentication()
+        system.answer?(false, nil)
+        system.answer = nil
+        try await Task.sleep(nanoseconds: 200_000_000)
+        guardApp.openBrave()
+        let interrupted = camera.receive
+        guardApp.lockNow()
+        for _ in 0..<12 {
+            stale?(.frame(a, "late"))
+            interrupted?(.frame(a, "late"))
+        }
+        guard !guardApp.hasGrant(for: brave), brave.isHidden else { throw ProbeFailure(step: "stale grant") }
+        guardApp.openBrave()
+        guard let cancelWindow = NSApp.windows.first(where: { $0.title == "Mở khóa Brave" && $0.isVisible }) else {
+            throw ProbeFailure(step: "cancel window absent")
+        }
+        cancelWindow.performClose(nil)
+        guard camera.receive == nil, system.answer == nil, !guardApp.hasGrant(for: brave) else {
+            throw ProbeFailure(step: "closing scan must cancel both methods")
+        }
+        let adminStarts = camera.starts
+        var changedFaces = false
+        guardApp.manageFaces { changedFaces = true }
+        guard !changedFaces, camera.starts == adminStarts, let denyAdmin = system.answer else {
+            throw ProbeFailure(step: "face management needs owner verification")
+        }
+        system.answer = nil
+        denyAdmin(false, nil)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        guard !changedFaces else { throw ProbeFailure(step: "unverified enrollment") }
+        system.touchAvailable = false
+        try library.delete(second.id)
+        try library.delete(saved.id)
+        let starts = camera.starts
+        guardApp.openBrave()
+        guard system.answer == nil, camera.starts == starts, try prompt().pinFaces.isEmpty else { throw ProbeFailure(step: "empty library") }
+        guardApp.lockNow()
+
+        let legacy: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: suite, kSecAttrAccount as String: "no-pin",
+            kSecValueData as String: try JSONEncoder().encode(FaceProfile(samples: [a,a,a])!)]
+        guard SecItemAdd(legacy as CFDictionary, nil) == errSecSuccess else { throw ProbeFailure(step: "PIN-less profile seed") }
+        guardApp.openBrave()
+        let pendingPIN = try prompt()
+        guard camera.starts == starts, pendingPIN.canUseSystem, pendingPIN.message.contains("Đặt PIN"),
+              !guardApp.hasGrant(for: brave) else { throw ProbeFailure(step: "PIN-less face was eligible") }
+        guardApp.lockNow()
+        try library.delete("no-pin")
+
+        // Deliberately require confirmation to decrypt this disposable item. Opening
+        // the browser must return an error instead of displaying the Keychain dialog.
+        var acl: SecAccess?
+        guard SecAccessCreate("Guard probe" as CFString, [] as CFArray, &acl) == errSecSuccess,
+              let acl else { throw ProbeFailure(step: "test ACL") }
+        let restricted: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: suite, kSecAttrAccount as String: "blocked", kSecAttrAccess as String: acl,
+            kSecValueData as String: try JSONEncoder().encode(FaceProfile(samples: [a,a,a])!)]
+        guard SecItemAdd(restricted as CFDictionary, nil) == errSecSuccess else { throw ProbeFailure(step: "restricted fixture") }
+        let healthy = try library.save(FaceProfile(samples: [a,a,a])!, name: "Readable", pin: FacePIN("0147")!)
+        var corrupt = restricted
+        corrupt.removeValue(forKey: kSecAttrAccess as String)
+        corrupt[kSecAttrAccount as String] = "damaged"
+        corrupt[kSecValueData as String] = Data("invalid profile".utf8)
+        guard SecItemAdd(corrupt as CFDictionary, nil) == errSecSuccess else { throw ProbeFailure(step: "damaged fixture") }
+        let mixed = try library.unlockProfiles()
+        guard mixed.profiles.map(\.face) == [healthy], Set(mixed.unreadable.map(\.id)) == ["blocked", "damaged"] else {
+            throw ProbeFailure(step: "isolate unreadable Keychain item")
+        }
+        guardApp.openBrave()
+        guard try prompt().pinFaces == [healthy] else { throw ProbeFailure(step: "mixed library PIN options") }
+        frames(a)
+        try await wait("healthy face with unreadable neighbors") { guardApp.hasGrant(for: brave) && !brave.isHidden }
+        guardApp.lockNow()
+        guardApp.openBrave()
+        frames(b)
+        try await prompt().verifyPIN("0147", for: healthy.id)
+        try await wait("healthy PIN with unreadable neighbors") { guardApp.hasGrant(for: brave) && !brave.isHidden }
+        guardApp.lockNow()
+        try library.delete(healthy.id)
+        let startsAfterMixed = camera.starts
+        let before = system.count
+        guardApp.openBrave()
+        guard try prompt().message.contains("Kiểm tra quyền đọc mẫu"), camera.starts == startsAfterMixed,
+              before == system.count, !guardApp.hasGrant(for: brave) else { throw ProbeFailure(step: "unexpected Keychain/system prompt") }
+        try prompt().useSystemAuthentication()
+        guard let fallback = system.answer else { throw ProbeFailure(step: "missing fallback for unreadable library") }
+        system.answer = nil
+        fallback(true, nil)
+        try await wait("Mac unlock with unreadable profiles") { guardApp.hasGrant(for: brave) && !brave.isHidden }
+        guardApp.setFaceUnlock(false)
+        guard let approveChange = system.answer else { throw ProbeFailure(step: "missing owner gate on toggle") }
+        system.answer = nil
+        approveChange(true, nil)
+        try await wait("changing the scan setting revokes the browser grant") {
+            !guardApp.faceUnlockEnabled && !guardApp.hasGrant(for: brave) && brave.isHidden
+        }
+        guardApp.lockNow()
+    }
+}
