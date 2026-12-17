@@ -16,8 +16,7 @@ struct FacePrint: Codable {
     }()
     // Absent in existing Keychain profiles and in standard-size samples.
     private let compact: Bool?
-    // Only enrollment captures carry a normalized SFace 2021dec embedding.
-    // Older Keychain entries decode with this field absent.
+    // Normalized SFace vector. Keep the original Keychain field name for compatibility.
     var enrollmentEmbedding: [Float]?
     private let values: [UInt8]
     private let gradients: [UInt8]
@@ -70,13 +69,18 @@ struct FacePrint: Codable {
         return distance(to: other) <= limit
     }
 
-    // Adding a template changes what can unlock the profile. Apply a tighter
-    // identity check here even to a full-size, well-lit enrollment frame.
+    fileprivate static let minimumSimilarity: Float = 0.60
+
+    fileprivate func similarity(to other: Self) -> Float? {
+        guard let reference = enrollmentEmbedding, let candidate = other.enrollmentEmbedding,
+              isValid, other.isValid else { return nil }
+        return zip(reference, candidate).reduce(Float.zero) { $0 + $1.0 * $1.1 }
+    }
+
     func matchesForEnrollment(_ other: Self) -> Bool {
-        guard let reference = enrollmentEmbedding else { return distance(to: other) <= 0.135 }
-        guard isValid, other.isValid, let candidate = other.enrollmentEmbedding else { return false }
-        let cosine = zip(reference, candidate).reduce(Float.zero) { $0 + $1.0 * $1.1 }
-        return cosine >= 0.60
+        guard enrollmentEmbedding != nil else { return distance(to: other) <= 0.135 }
+        guard let score = similarity(to: other) else { return false }
+        return score >= Self.minimumSimilarity
     }
 
     func distance(to other: Self) -> Double {
@@ -102,7 +106,13 @@ struct FaceProfile: Codable {
     private let samples: [FacePrint]
     var enrollmentReference: FacePrint? { samples.first }
     var pin: FacePIN?
-    var isValid: Bool { version == 1 && (3...12).contains(samples.count) && samples.allSatisfy { $0.isValid } }
+    var isValid: Bool {
+        guard version == 1, (3...12).contains(samples.count), samples.allSatisfy({ $0.isValid }),
+              let anchor = samples.first else { return false }
+        return samples.dropFirst().allSatisfy {
+            $0.enrollmentEmbedding == nil || (anchor.enrollmentEmbedding != nil && anchor.matchesForEnrollment($0))
+        }
+    }
 
     init?(samples: [FacePrint]) {
         version = 1
@@ -111,7 +121,22 @@ struct FaceProfile: Codable {
     }
 
     func containsMatch(for candidate: FacePrint) -> Bool {
-        samples.contains { candidate.matches($0) }
+        guard let anchor = samples.first else { return false }
+        // Only profiles predating SFace can use the legacy texture matcher.
+        guard anchor.enrollmentEmbedding != nil else { return samples.contains { candidate.matches($0) } }
+        guard let score = anchor.similarity(to: candidate) else { return false }
+        if score >= FacePrint.minimumSimilarity { return true }
+        // For an oblique view require both a plausible frontal match and
+        // two independently enrolled directions above the enrollment threshold.
+        guard score >= 0.50 else { return false }
+        var supporters = 0
+        for sample in samples.dropFirst() {
+            if let similarity = sample.similarity(to: candidate), similarity >= FacePrint.minimumSimilarity {
+                supporters += 1
+                if supporters == 2 { return true }
+            }
+        }
+        return false
     }
 
     func matches(_ probe: [FacePrint]) -> Bool {

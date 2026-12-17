@@ -5,6 +5,7 @@ import Foundation
 /// supplies the hold duration only; this does not measure live tracking.
 @main enum EnrollmentPhotoProbe {
     private struct Shot {
+        let number: Int
         let face: FacePrint
         let pose: FaceAngles
 
@@ -31,7 +32,7 @@ import Foundation
                     let url = directory.appendingPathComponent("\(person)-\(number).png")
                     guard let image = CIImage(contentsOf: url) else { throw CocoaError(.fileReadCorruptFile) }
                     let (face, _, pose) = try analyzer.evaluate(image, measurePose: true)
-                    if let face, let pose { shots.append(Shot(face: face, pose: pose)) }
+                    if let face, let pose { shots.append(Shot(number: number, face: face, pose: pose)) }
                 }
             }
             people.append(shots)
@@ -71,5 +72,45 @@ import Foundation
         print("Frontal starts: \(starts), five poses available: \(covered), five verified: \(finished)")
         print("Other-person photos accepted at eligible poses: \(mixed)/\(otherPairs)")
         guard starts >= 330, covered >= 26, finished * 5 >= covered * 4, otherPairs >= 13_210, mixed == 0 else { exit(1) }
+
+        // Enroll only from photos 1–5. Never reuse a photo from the evaluation set.
+        // These portraits do not necessarily contain every sector of a circle.
+        var actual = 0, frontal = 0, attempts = 0, falseMatches = 0, comparisons = 0
+        var eligible = 0, accepted = 0, participants = 0, directions = 0
+        for (index, shots) in people.enumerated() {
+            let training = shots.filter { $0.number <= 5 }
+            guard let front = training.first(where: \.isFrontal) else { continue }
+            var scan = AngleEnrollment(mode: .circle)
+            hold(front.face, at: front.pose, in: &scan)
+            let initial = scan
+            for shot in training { hold(shot.face, at: shot.pose, in: &scan) }
+            guard let profile = scan.profile else { exit(1) }
+            participants += 1
+            directions += scan.count - 1
+            for (other, photos) in people.enumerated() {
+                for shot in photos where shot.number > 5 {
+                    let matches = profile.containsMatch(for: shot.face)
+                    if index == other {
+                        attempts += 1
+                        if front.face.matchesForEnrollment(shot.face) { frontal += 1 }
+                        if matches { actual += 1 }
+                    } else {
+                        comparisons += 1
+                        if matches { falseMatches += 1 }
+                        var geometry = initial
+                        hold(front.face, at: shot.pose, in: &geometry)
+                        guard geometry.count > 1 else { continue }
+                        eligible += 1
+                        var swapped = initial
+                        hold(shot.face, at: shot.pose, in: &swapped)
+                        if swapped.count > 1 { accepted += 1 }
+                    }
+                }
+            }
+        }
+        print("Circle: \(participants) profiles, \(directions) additional directions. Held out: frontal \(frontal)/\(attempts), multi-angle \(actual)/\(attempts)")
+        print("Other people: matched \(falseMatches)/\(comparisons), enrolled \(accepted)/\(eligible)")
+        guard participants >= 38, directions >= 40, attempts >= 180, actual >= frontal, actual * 10 >= attempts * 9,
+              comparisons > 7000, falseMatches == 0, eligible > 3000, accepted == 0 else { exit(1) }
     }
 }

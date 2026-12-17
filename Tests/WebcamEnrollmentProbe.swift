@@ -8,8 +8,10 @@ import AVFoundation
     @Published var message = "Đang mở camera…"
     @Published var count = 0
     @Published var progress = 0.0
-    private let camera = FaceCapture(purpose: .enrollment)
-    private var run = AngleEnrollment()
+    private var camera = FaceCapture(purpose: .enrollment)
+    private var run = AngleEnrollment(mode: .circle)
+    var goal: Int { run.goal }
+    var ring: AngleEnrollment.Ring? { count == goal ? nil : run.ring }
     private var frames = 0
     private var verifiedInput = 0
     private var closed = false
@@ -29,20 +31,42 @@ import AVFoundation
                 progress = run.progress
                 if count != run.count {
                     count = run.count
-                    print("Webcam: \(count)/5")
+                    print("Webcam: \(count)/\(goal)")
                     fflush(stdout)
                 }
-                if count == 5 { finish("Đã quét đủ năm góc.") }
+                if count == goal, let profile = run.profile { verify(profile) }
             }
         }
     }
 
-    func finish(_ reason: String) {
+    private func verify(_ profile: FaceProfile) {
+        camera.stop()
+        preview = nil
+        progress = 0
+        message = "Đã quét đủ các góc. Nhìn về màn hình để thử mở khóa."
+        var comparison = FaceMatchRun(profiles: [profile])
+        camera = FaceCapture(purpose: .unlock)
+        camera.start(seconds: 10) { [weak self] sample in
+            guard let self else { return }
+            switch sample {
+            case let .preview(layer): preview = layer
+            case let .failed(reason): finish(reason)
+            case let .frame(face, hint, restarted, _):
+                if restarted { _ = comparison.observe(nil) }
+                let matched = comparison.observe(face)
+                message = hint
+                progress = Double(comparison.count) / Double(FaceMatchRun.requiredFrames)
+                if let matched { finish("Unlock frames: \(comparison.count)", matched: matched) }
+            }
+        }
+    }
+
+    func finish(_ reason: String, matched: Bool = false) {
         guard !closed else { return }
         closed = true
         camera.stop()
-        let passed = count == 5 && verifiedInput > 0 && run.profile?.isValid == true
-        print("\(passed ? "PASS" : "INCOMPLETE") webcam: \(count)/5, \(frames) camera observations, \(verifiedInput) with embeddings. \(reason)")
+        let passed = count == goal && verifiedInput > 0 && run.profile?.isValid == true && matched
+        print("\(passed ? "PASS" : "INCOMPLETE") webcam: \(count)/\(goal), \(frames) camera observations, \(verifiedInput) with embeddings. \(reason)")
         fflush(stdout)
         exit(passed ? 0 : 1)
     }
@@ -70,8 +94,8 @@ import AVFoundation
         @ObservedObject var trial: LiveTrial
         var body: some View {
             VStack(spacing: 12) {
-                FaceScanDial(preview: trial.preview, progress: trial.progress, active: true, outcome: nil)
-                Text("\(trial.count)/5 góc").font(.headline.monospacedDigit())
+                FaceScanDial(preview: trial.preview, progress: trial.progress, active: true, outcome: nil, ring: trial.ring)
+                Text(trial.count == trial.goal ? "Thử mở khóa" : "\(trial.count)/\(trial.goal) góc").font(.headline.monospacedDigit())
                 Text(trial.message).multilineTextAlignment(.center)
                 Text("Lượt thử này chỉ xử lý trong bộ nhớ.").foregroundStyle(.secondary)
                 Button("Dừng kiểm thử") { trial.finish("Đã dừng.") }

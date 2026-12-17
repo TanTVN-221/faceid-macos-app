@@ -35,6 +35,8 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
     private var status: NSStatusItem!
     private var timer: Timer?
     private var suspended = Set<String>()
+    private var resumeUnlock = false
+    private var wakeTask: Task<Void, Never>?
     private var hideStarted: TimeInterval?
     private var holdCurtainUntil: TimeInterval = 0
     @Published private var note = ""
@@ -228,6 +230,9 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
     @objc func lockNow() { note = ""; relock() }
 
     private func relock(closeSettings: Bool = true) {
+        wakeTask?.cancel()
+        wakeTask = nil
+        resumeUnlock = false
         unlockPrompt?.stop()
         unlockPrompt = nil
         if closeSettings { settings?.hide() }
@@ -249,7 +254,19 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         case .init("com.apple.screenIsUnlocked"): suspended.remove("lock")
         default: return
         }
+        // Wake, display and login events may arrive in separate bursts. Preserve
+        // only the request to open Brave, never the previous authentication.
+        let interrupted = resumeUnlock || unlockPrompt != nil
         relock()
+        resumeUnlock = interrupted
+        guard suspended.isEmpty, resumeUnlock else { return }
+        wakeTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400), clock: .suspending)
+            guard !Task.isCancelled, let self, self.suspended.isEmpty, self.resumeUnlock else { return }
+            self.resumeUnlock = false
+            self.wakeTask = nil
+            self.openBrave()
+        }
     }
 
     @objc private func displaysChanged() {
@@ -278,7 +295,7 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         }
         enforce()
         let launchedForScan = faceUnlockEnabled && notification.name == NSWorkspace.didLaunchApplicationNotification
-        if (wantsOpen || launchedForScan) && denied && suspended.isEmpty { authenticate(.open(brave)) }
+        if (wantsOpen || launchedForScan) && denied { openBrave() }
     }
 
     func hasGrant(for app: NSRunningApplication) -> Bool {
@@ -310,7 +327,12 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
     }
 
     @objc func openBrave() {
-        guard protected, suspended.isEmpty else { return }
+        guard protected else { return }
+        guard suspended.isEmpty else {
+            if faceUnlockEnabled { resumeUnlock = true }
+            return
+        }
+        guard wakeTask == nil else { return }
         if let app = running.first(where: { access.permits(brave, pid: $0.processIdentifier) }) {
             reveal(app)
         } else {
@@ -398,6 +420,9 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         let auth = makeAuthContext()
         auth.touchIDAuthenticationAllowableReuseDuration = 0
         auth.localizedCancelTitle = uiText("Hủy", "Cancel")
+        if case .open = request.intent, !explanation.isEmpty {
+            auth.localizedFallbackTitle = uiText("Dùng mật khẩu Mac", "Use Mac password")
+        }
         context = auth
         let reason: String
         switch request.intent {

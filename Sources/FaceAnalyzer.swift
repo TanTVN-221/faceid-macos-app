@@ -32,6 +32,11 @@ final class FaceAnalyzer {
         guard var print = descriptor(image, left, right, compact: box.width <= 0.17) else {
             return (nil, uiText("Giữ yên để camera thấy rõ khuôn mặt.", "Hold still so the camera can see your face clearly."), nil)
         }
+        // Compare and unlock need exactly the same alignment and vector as enrollment.
+        guard let embedding = try encoder.embedding(image: image, face: face, eyes: [left, right]) else {
+            return (nil, uiText("Nhìn về camera để thấy rõ mắt, mũi và miệng.", "Face the camera so your eyes, nose and mouth are visible."), nil)
+        }
+        print.enrollmentEmbedding = embedding
         guard measurePose else { return (print, uiText("Giữ yên khuôn mặt", "Hold still"), nil) }
         let orientation = VNDetectFaceRectanglesRequest()
         orientation.revision = VNDetectFaceRectanglesRequestRevision3
@@ -47,10 +52,6 @@ final class FaceAnalyzer {
         guard !shared.isNull, shared.width * shared.height >= 0.5 * area else {
             return (nil, uiText("Giữ khuôn mặt ở giữa khung", "Center your face in the frame"), nil)
         }
-        guard let embedding = try encoder.embedding(image: image, face: face, eyes: [left, right]) else {
-            return (nil, uiText("Nhìn về camera để thấy rõ mắt, mũi và miệng.", "Face the camera so your eyes, nose and mouth are visible."), nil)
-        }
-        print.enrollmentEmbedding = embedding
         return (print, uiText("Giữ yên khuôn mặt", "Hold still"), FaceAngles(yaw: yaw * 180 / .pi, pitch: pitch * 180 / .pi))
     }
 

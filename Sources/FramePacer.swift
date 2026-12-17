@@ -9,7 +9,11 @@ struct FramePacer {
     private var lastAccepted = -Double.infinity
 
     init(purpose: ScanPurpose) {
-        minimumInterval = purpose == .unlock ? 1.0 / 32 : 0.14
+        switch purpose {
+        case .manual: minimumInterval = 0.14
+        case .enrollment: minimumInterval = 1.0 / 16
+        case .unlock: minimumInterval = 1.0 / 32
+        }
     }
 
     mutating func accept(_ timestamp: Double) -> Bool {

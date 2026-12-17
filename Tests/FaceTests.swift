@@ -99,6 +99,31 @@ import Foundation
         let roundTrip = try! JSONDecoder().decode(FaceProfile.self, from: JSONEncoder().encode(migrating.profile!))
         precondition(roundTrip.enrollmentReference?.matchesForEnrollment(turned) == true)
         precondition(roundTrip.enrollmentReference?.matchesForEnrollment(second) == false)
+        precondition(!roundTrip.containsMatch(for: second), "matching texture must not bypass a different SFace identity")
+        precondition(!roundTrip.containsMatch(for: a) && !roundTrip.containsMatch(for: invalid))
+        let prior = FaceProfile(samples: [first, a, a, a])!
+        precondition(prior.containsMatch(for: turned), "a 0.6.12 frontal embedding should recognize a new pose")
+        var sameFace = FaceMatchRun(profiles: [prior])
+        for _ in 1..<FaceMatchRun.requiredFrames { precondition(sameFace.observe(turned) == nil) }
+        precondition(sameFace.observe(turned) == true)
+        // Simulate a probe that is less frontal. No single secondary angle
+        // may authorize it, and even a pair cannot replace the anchor.
+        func rotated(_ radians: Float) -> FacePrint {
+            var sample = b
+            var unit = [Float](repeating: 0, count: 128)
+            unit[0] = cos(radians)
+            unit[1] = sin(radians)
+            sample.enrollmentEmbedding = unit
+            return sample
+        }
+        var supported = AngleEnrollment()
+        for _ in 0..<4 { supported.observe(first, center) }
+        for _ in 0..<2 { supported.observe(rotated(0.74), oneSide) }
+        let oblique = rotated(1.0)
+        precondition(!supported.profile!.containsMatch(for: oblique), "a single pose must not suffice")
+        for _ in 0..<2 { supported.observe(rotated(0.79), up) }
+        precondition(supported.profile!.containsMatch(for: oblique), "two verified angles should support a near match")
+        precondition(!supported.profile!.containsMatch(for: rotated(1.35)), "retain the frontal identity floor")
         var identity = AngleEnrollment()
         identity.observe(a, center)
         identity.observe(b, center)
@@ -167,6 +192,38 @@ import Foundation
             for _ in 0..<4 { small.observe(a, pose) }
         }
         precondition(small.count == 5 && small.profile?.containsMatch(for: b) == false)
+        var sweep = FramePacer(purpose: .enrollment)
+        precondition((0..<30).filter { sweep.accept(Double($0) / 30) }.count == 15)
+        var circle = AngleEnrollment(mode: .circle)
+        let neutral = FaceAngles(yaw: 4, pitch: 6)
+        func hold(_ x: Double, _ y: Double, _ sample: FacePrint, frames: Int = 2) {
+            for _ in 0..<frames { circle.observe(sample, FaceAngles(yaw: neutral.yaw + x, pitch: neutral.pitch + y)) }
+        }
+        hold(0, 0, first, frames: 4)
+        hold(2, 2, first, frames: 10)
+        precondition(circle.count == 1 && circle.goal == 9 && circle.ring?.suggested == .up)
+        hold(10, -8, second, frames: 4)
+        hold(10, -8, first, frames: 1)
+        circle.interrupt()
+        hold(0, 0, second, frames: 4)
+        hold(10, -8, first)
+        precondition(circle.count == 1, "interruptions discard partial angles and require the original face")
+        hold(0, 0, first, frames: 3)
+        hold(10, -8, first)
+        hold(11, -9, first)
+        precondition(circle.count == 2 && circle.ring?.captured == [.upperLeft])
+        hold(0, -10, second)
+        hold(-11, -9, first)
+        precondition(circle.count == 3 && circle.ring?.suggested == .right)
+        for (x, y) in [(-15, 0), (-11, 9), (0, 10), (11, 9), (15, 0), (0, -10)] {
+            hold(Double(x), Double(y), turned)
+        }
+        precondition(circle.count == 9 && circle.progress == 1 && circle.ring?.captured.count == 8)
+        let encodedCircle = try! JSONEncoder().encode(circle.profile!)
+        let decoded = try! JSONDecoder().decode(FaceProfile.self, from: encodedCircle)
+        precondition(encodedCircle.count < 150_000 && decoded.isValid && !decoded.containsMatch(for: second))
+        precondition(FaceProfile(samples: [first, second, first]) == nil)
+        print("PASS · nine angles, fixed identity, interruption, legacy and multi-angle unlock")
         precondition(FacePIN("0123", confirming: "1230") == nil && FacePIN("123", confirming: "123") == nil)
         let pin = FacePIN("0123", confirming: "0123")
         precondition(pin != nil && pin!.matches("0123") && !pin!.matches("1230"))

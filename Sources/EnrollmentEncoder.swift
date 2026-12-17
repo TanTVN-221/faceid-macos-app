@@ -2,7 +2,7 @@ import CoreImage
 import CoreML
 import Vision
 
-/// The encoder is used only on the serial enrollment capture queue.
+/// Each capture queue owns its encoder and reuses the model and input buffer.
 final class EnrollmentEncoder {
     private let modelURL: URL?
     private var model: MLModel?

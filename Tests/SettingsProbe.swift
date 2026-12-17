@@ -41,7 +41,7 @@ private struct Failed: Error { let check: String }
             do {
                 try await verify(app, library: library, auth: auth, owner: guardApp)
                 defaults.removePersistentDomain(forName: suite)
-                print("PASS · keyboard-only PIN entry, filtered paste, automatic confirmation focus, owner gate at launch, Dock reopen and faces menu, legacy profile, five-angle enrollment, resume after timeout, frontal-only save and independent deletion")
+                print("PASS · keyboard-only PIN entry, filtered paste, automatic confirmation focus, owner gate at launch, Dock reopen and faces menu, legacy profile, five and nine angles, resume after timeout, frontal-only save and independent deletion")
                 exit(0)
             } catch {
                 defaults.removePersistentDomain(forName: suite)
@@ -200,6 +200,8 @@ private struct Failed: Error { let check: String }
             }
         }
         model.prepare(second, updatingAngles: true)
+        guard model.mode == .circle else { throw Failed(check: "default circular scan") }
+        model.mode = .five
         try model.setPIN(FacePIN("0123")!, for: second)
         model.start()
         feed(angles[0], sample)
@@ -252,6 +254,33 @@ private struct Failed: Error { let check: String }
               try library.read(quick.id).pin?.matches("0042") == true,
               try library.read(quick.id).containsMatch(for: sample), try library.list().count == 4
         else { throw Failed(check: "front only save") }
+
+        var modern = sample
+        modern.enrollmentEmbedding = [1] + [Float](repeating: 0, count: 127)
+        model.prepare(second, updatingAngles: true)
+        model.mode = .circle
+        model.start()
+        for pose in [(0,0), (0,-10), (-12,-9), (-15,0), (-12,9)] { feed(pose, modern) }
+        guard model.active, model.capturedAngles == 5, model.ring?.captured.count == 4, !model.canSaveEarly,
+              try library.read(second.id).enrollmentReference?.enrollmentEmbedding == nil
+        else { throw Failed(check: "circle must not finish at five angles") }
+        camera.receive?(.failed("Timeout"))
+        model.start()
+        for pose in [(0,0), (0,10), (12,9), (15,0), (12,-9)] { feed(pose, modern) }
+        let upgraded = try library.read(second.id)
+        guard model.outcome == true, upgraded.pin?.matches("0123") == true,
+              upgraded.containsMatch(for: modern), !upgraded.containsMatch(for: sample)
+        else { throw Failed(check: "nine-angle migration and PIN retention") }
+        model.prepare(nil)
+        model.name = "Vòng tròn"
+        model.start()
+        for pose in [(0,0), (0,-10), (-12,-9), (-15,0), (-12,9), (0,10), (12,9), (15,0), (12,-9)] {
+            feed(pose, modern)
+        }
+        guard !model.active, model.pendingProfile != nil, try library.list().count == 4 else {
+            throw Failed(check: "nine angles must still require PIN")
+        }
+        model.end()
 
         let config = NSWorkspace.OpenConfiguration()
         _ = try await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config)

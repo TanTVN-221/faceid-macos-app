@@ -18,8 +18,11 @@ final class ScanModel: ObservableObject {
     @Published private(set) var pendingProfile: FaceProfile?
     private let library: FaceLibrary
     @Published private(set) var updatingAngles = false
+    @Published var mode: AngleEnrollment.Mode = .circle
+    @Published private(set) var ring: AngleEnrollment.Ring?
     var capturedAngles: Int { enrollment.count }
-    var canSaveEarly: Bool { selected == nil && canStart && (1..<5).contains(capturedAngles) }
+    var goal: Int { enrollment.goal }
+    var canSaveEarly: Bool { selected == nil && canStart && (1..<goal).contains(capturedAngles) }
     var enrolling: Bool { selected == nil || updatingAngles }
     private let makeCapture: @MainActor (ScanPurpose) -> FrameCapture
     private var capture: FrameCapture?
@@ -66,8 +69,8 @@ final class ScanModel: ObservableObject {
 
     func start() {
         guard !active, canStart else { return }
-        if updatingAngles && capturedAngles == 0 {
-            enrollment = AngleEnrollment(existingReference: profile?.enrollmentReference)
+        if enrolling && capturedAngles == 0 {
+            enrollment = AngleEnrollment(mode: mode, existingReference: updatingAngles ? profile?.enrollmentReference : nil)
         }
         active = true
         progress = enrollment.progress
@@ -88,6 +91,7 @@ final class ScanModel: ObservableObject {
                 capture = nil
                 preview = nil
                 enrollment.interrupt()
+                ring = enrollment.ring
                 progress = enrollment.progress
                 active = false
                 message = reason + uiText(" Chọn Tiếp tục quét để lấy các góc còn lại.", " Choose Resume scan to capture the remaining angles.")
@@ -100,7 +104,9 @@ final class ScanModel: ObservableObject {
                 let hint = descriptor == nil ? guide : enrollment.guide
                 if message != hint { message = hint }
                 if progress != enrollment.progress { progress = enrollment.progress }
-                if capturedAngles == 5, let newProfile = enrollment.profile { saveEnrollment(newProfile) }
+                let dial = enrollment.ring
+                if ring != dial { ring = dial }
+                if capturedAngles == goal, let newProfile = enrollment.profile { saveEnrollment(newProfile) }
             } else {
                 if restarted { _ = compareRun.observe(nil) }
                 if message != guide { message = guide }
@@ -152,6 +158,7 @@ final class ScanModel: ObservableObject {
         capture?.stop()
         capture = nil
         enrollment = AngleEnrollment()
+        ring = nil
         pendingProfile = nil
         preview = nil
         compareRun = FaceMatchRun(profiles: [])
@@ -182,23 +189,42 @@ final class ScanModel: ObservableObject {
 struct ScanView: View {
     @ObservedObject var model: ScanModel
 
+    private var instruction: String {
+        if !model.message.isEmpty { return model.message }
+        if !model.enrolling { return uiText("Sẵn sàng đối chiếu với mẫu đã lưu", "Ready to compare with the saved profile") }
+        if model.mode == .circle {
+            return uiText("Nhìn thẳng, rồi từ từ xoay đầu theo vòng tròn. Đưa chấm tròn tới các vạch được tô sáng.",
+                          "Face forward, then slowly move your head in a circle. Guide the dot to the highlighted marks.")
+        }
+        return uiText("Nhìn thẳng trước, rồi quay hai bên, cúi hoặc ngẩng theo thứ tự bạn muốn.",
+                      "Face forward first. Then turn to each side, look down and look up in any order.")
+    }
 
     var body: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 13) {
             Text(model.selected?.name ?? uiText("Thêm khuôn mặt", "Add face")).font(.system(size: 25, weight: .semibold)).lineLimit(1)
             if model.selected == nil {
                 TextField(uiText("Tên khuôn mặt", "Profile name"), text: $model.name).textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 270).disabled(model.active || model.capturedAngles > 0)
                     .onChange(of: model.name) { if $0.count > 64 { model.name = String($0.prefix(64)) } }
             }
-            FaceScanDial(preview: model.preview, progress: model.progress, active: model.active, outcome: model.outcome)
-            if model.enrolling && (model.active || model.capturedAngles > 0) {
-                Text(uiText("Đã thu \(model.capturedAngles)/5 góc", "\(model.capturedAngles) of 5 angles captured")).font(.headline.monospacedDigit()).foregroundStyle(Color.accentColor)
+            if model.enrolling {
+                if !model.active && model.capturedAngles == 0 {
+                    Picker(uiText("Chế độ quét", "Scan mode"), selection: $model.mode) {
+                        Text(uiText("Vòng tròn · 9 góc", "Circle · 9 angles")).tag(AngleEnrollment.Mode.circle)
+                        Text(uiText("Nhanh · 5 góc", "Quick · 5 angles")).tag(AngleEnrollment.Mode.five)
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 270)
+                } else {
+                    Text(uiText("Đã thu \(model.capturedAngles)/\(model.goal) góc", "\(model.capturedAngles) of \(model.goal) angles captured"))
+                        .font(.headline.monospacedDigit()).foregroundStyle(Color.accentColor)
+                }
             }
-            Text(model.message.isEmpty ? (model.enrolling ? uiText("Nhìn thẳng trước, rồi quay hai bên, cúi hoặc ngẩng theo thứ tự bạn muốn.", "Face forward first. Then turn to each side, look down and look up in any order.") : uiText("Sẵn sàng đối chiếu với mẫu đã lưu", "Ready to compare with the saved profile")) : model.message)
+            FaceScanDial(preview: model.preview, progress: model.progress, active: model.active, outcome: model.outcome, ring: model.ring)
+            Text(instruction)
+                .font(model.active ? .headline : .body)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).frame(minHeight: 42)
             if !model.active && model.capturedAngles == 0 {
-                Text(uiText("Camera chỉ bật trong lượt quét. Mẫu đặc trưng được lưu trong Keychain trên Mac. Hình ảnh chỉ được xử lý trong bộ nhớ.", "The camera runs during the scan. Your face profile is saved in this Mac’s Keychain. Images are processed in memory."))
+                Text(uiText("Ảnh chỉ được xử lý trong bộ nhớ. Mẫu khuôn mặt được lưu trong Keychain trên máy Mac này.", "Images are processed in memory. Face profiles stay in this Mac’s Keychain."))
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -251,6 +277,7 @@ struct FaceScanDial: View {
     let progress: Double
     let active: Bool
     let outcome: Bool?
+    var ring: AngleEnrollment.Ring? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var accent: Color { outcome == false ? .orange : .mint }
 
@@ -266,17 +293,31 @@ struct FaceScanDial: View {
                 }
                 Canvas { context, size in
                     let center = CGPoint(x: size.width/2, y: size.height/2)
-                    for index in 0..<60 {
-                        let angle = Double(index) * .pi / 30 - .pi/2
+                    for index in 0..<64 {
+                        // Seven ticks per direction with a gap between sectors.
+                        let sector = AngleEnrollment.ViewAngle(rawValue: ((index + 4) / 8) % 8)!
+                        if ring != nil && index % 8 == 4 { continue }
+                        let angle = Double(index) * .pi / 32 - .pi/2
                         let radius = size.width/2 - 3
+                        let highlighted = ring?.suggested == sector
+                        let complete = ring?.captured.contains(sector) ?? (Double(index) < progress * 64)
+                        let length: CGFloat = highlighted ? 10 : 7
                         var tick = Path()
-                        tick.move(to: CGPoint(x: center.x + (radius-7)*cos(angle), y: center.y + (radius-7)*sin(angle)))
+                        tick.move(to: CGPoint(x: center.x + (radius-length)*cos(angle), y: center.y + (radius-length)*sin(angle)))
                         tick.addLine(to: CGPoint(x: center.x + radius*cos(angle), y: center.y + radius*sin(angle)))
-                        let color = Double(index) < progress * 60 ? accent : Color.primary.opacity(0.19)
+                        let color = complete ? accent : (highlighted ? Color.accentColor : Color.primary.opacity(0.19))
                         context.stroke(tick, with: .color(color), style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     }
+                    if let position = ring?.position {
+                        let radius = size.width / 2 - 20
+                        let point = CGPoint(x: center.x + radius * sin(position), y: center.y - radius * cos(position))
+                        let dot = Path(ellipseIn: CGRect(x: point.x - 5, y: point.y - 5, width: 10, height: 10))
+                        context.stroke(dot, with: .color(.black.opacity(0.35)), lineWidth: 5)
+                        context.fill(dot, with: .color(.accentColor))
+                        context.stroke(dot, with: .color(.white), lineWidth: 2)
+                    }
                 }
-                if preview != nil && !reduceMotion {
+                if preview != nil && !reduceMotion && ring == nil {
                     ScanSweep().frame(width: 190, height: 190).clipShape(Circle()).allowsHitTesting(false)
                 }
             }

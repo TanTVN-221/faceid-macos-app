@@ -17,22 +17,22 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var outcome: Bool?
     @Published private(set) var canUseSystem = false
     @Published private(set) var checkingPIN = false
-    @Published private(set) var enteringPIN = false
+    var enteringPIN: Bool { canUseSystem && !pinFaces.isEmpty }
     @Published private(set) var pinError = ""
     static let panelWidth: CGFloat = 400
     static let scanHeight: CGFloat = 408
     var panelHeight: CGFloat {
-        if enteringPIN { return 296 }
-        if canUseSystem { return 306 }
+        if enteringPIN { return 350 }
+        if canUseSystem { return 220 }
         return Self.scanHeight
     }
     let pinFaces: [SavedFace]
     private let makeAuthContext: () -> LAContext
     @Published private(set) var touchContext: LAContext?
-    private var evaluatingTouch = false
+    private var touchAttempt: UUID?
     private let registered: [RegisteredFace]
     private let defaults: UserDefaults
-    private var deadline: ContinuousClock.Instant?
+    private var deadline: SuspendingClock.Instant?
     private var deadlineTask: Task<Void, Never>?
     private let expiredMessage = uiText("Không xác nhận được khuôn mặt trong 10 giây.", "Face could not be verified within 10 seconds.")
     private var confirmation: Task<Void, Never>?
@@ -81,6 +81,12 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
         progress = 0
         message = uiText("Đang mở camera Mac…", "Starting Mac camera…")
         prepareTouchID()
+        // Bound startup separately: a preview layer can exist long before frames arrive.
+        deadlineTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15), clock: .suspending)
+            guard !Task.isCancelled, let self, self.scanID == id, self.deadline == nil else { return }
+            self.pause(uiText("Camera chưa sẵn sàng.", "The camera did not start."))
+        }
         capture.start(seconds: nil) { [weak self] sample in
             guard let self, self.completion != nil, self.scanID == id else { return }
             switch sample {
@@ -88,22 +94,21 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
                 self.pause(reason)
             case let .preview(layer):
                 self.preview = layer
-                self.startDeadline(id)
             case let .frame(descriptor, guide, restarted, _):
                 self.startDeadline(id)
-                if let deadline = self.deadline, ContinuousClock.now >= deadline {
+                if let deadline = self.deadline, SuspendingClock.now >= deadline {
                     self.pause(self.expiredMessage)
                     return
                 }
                 if restarted { _ = self.run.observe(nil) }
-                if self.message != guide { self.message = guide }
                 let verdict = self.run.observe(descriptor)
                 let progress = Double(self.run.count) / Double(FaceMatchRun.requiredFrames)
                 if self.progress != progress { self.progress = progress }
-                if let verdict {
-                    if verdict { self.confirmMatch() }
-                    else { self.pause(uiText("Khuôn mặt chưa khớp.", "Face did not match.")) }
-                }
+                if verdict == true { self.confirmMatch(); return }
+                // A burst of misses at 30 fps can take less than half a second.
+                // Allow recovery without relaxing the 12-frame same-profile rule.
+                let hint = verdict == false ? uiText("Nhìn thẳng vào camera", "Look straight at the camera") : guide
+                if self.message != hint { self.message = hint }
             }
         }
     }
@@ -114,20 +119,22 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
         guard auth.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil),
               auth.biometryType == .touchID else { return }
         auth.localizedFallbackTitle = ""
-        auth.localizedCancelTitle = uiText("Tiếp tục quét mặt", "Continue face scan")
+        auth.localizedCancelTitle = uiText("Hủy Touch ID", "Cancel Touch ID")
         touchContext = auth
     }
 
     func startTouchID(in icon: LAAuthenticationView) {
         let auth = icon.context
         guard touchContext === auth, icon.window === window, window.isVisible,
-              scanning, completion != nil, !evaluatingTouch else { return }
-        evaluatingTouch = true
+              (scanning || enteringPIN), completion != nil, touchAttempt == nil else { return }
+        let attempt = UUID()
+        touchAttempt = attempt
         auth.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
-                            localizedReason: uiText("Chạm Touch ID hoặc nhìn vào camera để mở Brave.", "Use Touch ID or look at the camera to unlock Brave.")) { [weak self, weak auth] ok, _ in
+                            localizedReason: uiText("Chạm Touch ID để mở Brave.", "Use Touch ID to unlock Brave.")) { [weak self] ok, _ in
             DispatchQueue.main.async {
-                guard let self, let auth, self.touchContext === auth, self.completion != nil else { return }
+                guard let self, self.touchAttempt == attempt, self.completion != nil else { return }
                 self.touchContext = nil
+                self.touchAttempt = nil
                 if ok { self.finish(.authorized) }
             }
         }
@@ -135,19 +142,24 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
 
     private func startDeadline(_ id: UUID) {
         guard deadline == nil else { return }
-        let end = ContinuousClock.now.advanced(by: .seconds(10))
+        deadlineTask?.cancel()
+        let end = SuspendingClock.now.advanced(by: .seconds(10))
         deadline = end
         deadlineTask = Task { [weak self] in
-            try? await Task.sleep(until: end, clock: .continuous)
+            try? await Task.sleep(until: end, clock: .suspending)
             guard !Task.isCancelled, let self, self.scanID == id else { return }
             self.pause(self.expiredMessage)
         }
     }
 
-    private func endCapture() {
+    private func stopTouchID() {
         let touch = touchContext
         touchContext = nil
         touch?.invalidate()
+        touchAttempt = nil
+    }
+
+    private func endCapture() {
         deadlineTask?.cancel()
         deadlineTask = nil
         deadline = nil
@@ -157,6 +169,7 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
 
     private func confirmMatch() {
         endCapture()
+        stopTouchID()
         preview = nil
         scanning = false
         outcome = true
@@ -176,13 +189,7 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
         preview = nil
         progress = 0
         message = reason
-        resizePanel()
-    }
-
-    func showPIN(_ show: Bool) {
-        guard canUseSystem, !checkingPIN, !pinFaces.isEmpty else { return }
-        pinError = ""
-        enteringPIN = show
+        if enteringPIN && touchContext == nil { prepareTouchID() }
         resizePanel()
     }
 
@@ -194,7 +201,7 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func verifyPIN(_ pin: String, for id: String) async {
-        guard canUseSystem, completion != nil, !checkingPIN, FacePIN.accepts(pin),
+        guard enteringPIN, completion != nil, !checkingPIN, FacePIN.accepts(pin),
               let verifier = registered.first(where: { $0.face.id == id })?.profile.pin else { return }
         let retryDate = defaults.double(forKey: "pinNextTry")
         let wait = retryDate - Date().timeIntervalSince1970
@@ -235,6 +242,7 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
         confirmation = nil
         completion = nil
         endCapture()
+        stopTouchID()
         preview = nil
         window.delegate = nil
         window.orderOut(nil)
@@ -316,16 +324,30 @@ private struct TouchIDIcon: NSViewControllerRepresentable {
 
 private struct UnlockView: View {
     @ObservedObject var prompt: FaceUnlockPrompt
-    @State private var faceID = ""
+    @State private var faceID: String
     @State private var pin = ""
     @State private var focusedRow: PINRow?
 
+    init(prompt: FaceUnlockPrompt) {
+        self.prompt = prompt
+        _faceID = State(initialValue: prompt.pinFaces.first?.id ?? "")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            Group {
+            VStack(spacing: 12) {
                 if prompt.enteringPIN { pinForm }
-                else if prompt.canUseSystem { alternatives }
+                else if prompt.canUseSystem { unavailable }
                 else { scan }
+                // Keep the native view mounted while switching from the camera to PIN.
+                if let auth = prompt.touchContext {
+                    HStack(spacing: 6) {
+                        TouchIDIcon(auth: auth, didAppear: prompt.startTouchID)
+                            .id(ObjectIdentifier(auth)).frame(width: 24, height: 24)
+                        Text(uiText("Chạm Touch ID", "Use Touch ID")).font(.callout).foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 30)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, 28)
@@ -334,9 +356,11 @@ private struct UnlockView: View {
             HStack {
                 Button(uiText("Hủy", "Cancel"), action: prompt.cancel).keyboardShortcut(.cancelAction)
                 Spacer()
+                if prompt.canUseSystem {
+                    Button(uiText("Mật khẩu Mac…", "Mac password…"), action: prompt.useSystemAuthentication)
+                        .help(uiText("Chọn dùng mật khẩu trong hộp thoại macOS.", "Choose Use Password in the macOS dialog."))
+                }
                 if prompt.enteringPIN {
-                    Button(uiText("Quay lại", "Back")) { pin = ""; prompt.showPIN(false) }
-                        .disabled(prompt.checkingPIN)
                     Button(uiText("Mở khóa", "Unlock"), action: submitPIN)
                         .keyboardShortcut(.defaultAction)
                         .disabled(!FacePIN.accepts(pin) || prompt.checkingPIN)
@@ -355,63 +379,30 @@ private struct UnlockView: View {
             Text(prompt.message)
                 .font(.system(size: 16, weight: .medium)).multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, minHeight: 36)
-            if let auth = prompt.touchContext {
-                HStack(spacing: 6) {
-                    TouchIDIcon(auth: auth, didAppear: prompt.startTouchID)
-                        .id(ObjectIdentifier(auth)).frame(width: 24, height: 24)
-                    Text(uiText("Chạm Touch ID", "Use Touch ID")).font(.callout).foregroundStyle(.secondary)
-                }
-                .frame(minHeight: 30)
-            }
         }
     }
 
-    private var alternatives: some View {
-        VStack(alignment: .leading, spacing: 16) {
+    private var unavailable: some View {
+        VStack(spacing: 12) {
             Label(uiText("Brave đang khóa", "Brave is locked"), systemImage: "lock.fill")
                 .font(.title2.weight(.semibold))
-            Text(prompt.message).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            VStack(spacing: 0) {
-                if let first = prompt.pinFaces.first {
-                    method(uiText("Dùng PIN", "Use PIN"), icon: "number.square") {
-                        faceID = first.id
-                        pin = ""
-                        prompt.showPIN(true)
-                    }
-                    Divider().padding(.leading, 48)
-                }
-                method(uiText("Touch ID hoặc mật khẩu Mac", "Touch ID or Mac password"), icon: "touchid", action: prompt.useSystemAuthentication)
-            }
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.quaternary))
-
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func method(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: icon).font(.system(size: 18)).foregroundStyle(Color.accentColor).frame(width: 24)
-                Text(title).font(.body.weight(.medium))
-                Spacer()
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 14).frame(height: 50).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+            Text(prompt.message).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
     }
 
     private var pinForm: some View {
         VStack(spacing: 12) {
             Text(uiText("Nhập mã PIN", "Enter your PIN")).font(.title2.weight(.semibold))
+            Text(prompt.message).font(.callout).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center).lineLimit(2)
             if prompt.pinFaces.count > 1 {
                 Picker(uiText("Hồ sơ", "Profile"), selection: $faceID) {
                     ForEach(prompt.pinFaces) { Text($0.name).tag($0.id) }
                 }
-                .fixedSize().disabled(prompt.checkingPIN)
+                .frame(maxWidth: 250).disabled(prompt.checkingPIN)
                 .onChange(of: faceID) { _ in pin = ""; focusedRow = .pin }
             } else if let face = prompt.pinFaces.first {
-                Text(face.name).foregroundStyle(.secondary)
+                Text(face.name).lineLimit(1).foregroundStyle(.secondary)
             }
             PINCells(label: uiText("PIN 4 chữ số", "4-digit PIN"), digits: $pin, focus: $focusedRow, onReturn: submitPIN)
                 .disabled(prompt.checkingPIN)
@@ -422,7 +413,6 @@ private struct UnlockView: View {
         }
         .frame(maxWidth: .infinity)
         .onAppear {
-            if faceID.isEmpty { faceID = prompt.pinFaces.first?.id ?? "" }
             focusedRow = .pin
         }
     }

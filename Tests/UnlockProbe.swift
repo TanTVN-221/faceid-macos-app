@@ -60,7 +60,7 @@ private struct ProbeFailure: Error { let step: String }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         Task { @MainActor in
-            do { try await verify(); print("PASS · parallel Touch ID and face, either wins, stale callbacks, first mismatch, four-digit PIN and cooldown, ten-second deadline, Mac fallback, no camera, cancel, stale frames, empty library"); exit(0) }
+            do { try await verify(); print("PASS · wake recovery, camera startup, full scan deadline, Touch ID during face and PIN, PIN cooldown, Mac password, cancellation, stale frames and empty library"); exit(0) }
             catch { print("FAIL", error); exit(1) }
         }
         app.run()
@@ -86,10 +86,14 @@ private struct ProbeFailure: Error { let step: String }
         defaults.set([target], forKey: "protectedApplications")
         defaults.set(true, forKey: "faceUnlockEnabled")
         let side = FacePrint.side
-        let a = FacePrint(pixels: (0..<side*side).map { UInt8(($0 % side) % 8 < 4 ? 40 : 180) })!
-        let b = FacePrint(pixels: (0..<side*side).map { UInt8(($0 / side) % 8 < 4 ? 40 : 180) })!
-        let saved = try library.save(FaceProfile(samples: [a,a,a])!, name: "Fixture", pin: FacePIN("0123")!)
-        let second = try library.save(FaceProfile(samples: [a,a,a])!, name: "Other", pin: FacePIN("8542")!)
+        let texture = FacePrint(pixels: (0..<side*side).map { UInt8(($0 % side) % 8 < 4 ? 40 : 180) })!
+        // Same texture, different identities. Neither the camera nor a stored
+        // texture-only sample in a 0.6.12 profile may bypass SFace.
+        var a = texture, b = texture
+        a.enrollmentEmbedding = [1] + [Float](repeating: 0, count: 127)
+        b.enrollmentEmbedding = [0, 1] + [Float](repeating: 0, count: 126)
+        let saved = try library.save(FaceProfile(samples: [a,texture,texture])!, name: "Fixture", pin: FacePIN("0123")!)
+        let second = try library.save(FaceProfile(samples: [a,texture,texture])!, name: "Other", pin: FacePIN("8542")!)
         let camera = FixtureCamera()
         let system = FixtureAuth()
         var pid: pid_t = -1
@@ -173,11 +177,74 @@ private struct ProbeFailure: Error { let step: String }
         guard brave.isHidden, !guardApp.hasGrant(for: brave) else {
             throw ProbeFailure(step: "relocking during confirmation must cancel the grant")
         }
+        // Simulate overlapping sleep/display events locally, without putting the Mac to sleep.
+        let center = NSWorkspace.shared.notificationCenter
+        guardApp.openBrave()
+        let beforeSleep = camera.receive
+        let startsBeforeSleep = camera.starts
+        center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        guard camera.receive == nil, brave.isHidden else { throw ProbeFailure(step: "camera resumed before display") }
+        center.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        try await Task.sleep(for: .seconds(1))
+        let resumed = camera.receive != nil && camera.starts == startsBeforeSleep + 1
+        for _ in 0..<12 { beforeSleep?(.frame(a, "stale")) }
+        try await Task.sleep(for: .milliseconds(350))
+        guard !guardApp.hasGrant(for: brave), brave.isHidden else { throw ProbeFailure(step: "pre-sleep grant") }
+        print("Resume once after overlapping wake events: \(resumed)")
+        guardApp.lockNow()
+        guardApp.openBrave()
+        let cold = try prompt()
+        camera.receive?(.preview(AVCaptureVideoPreviewLayer()))
+        try await Task.sleep(for: .seconds(2))
+        let firstFrame = SuspendingClock.now
+        frames(b)
+        try await wait("cold camera timeout") { cold.canUseSystem }
+        let elapsed = SuspendingClock.now - firstFrame
+        print("Actual scan time after two-second startup: \(elapsed), PIN: \(cold.enteringPIN), Touch ID: \(system.touchAnswer != nil)")
+        let pinWindow = NSApp.windows.first(where: { $0.delegate === cold })
+        try await wait("PIN focus after SwiftUI layout") { (pinWindow?.firstResponder as? NSTextView)?.isFieldEditor == true }
+        guard let touchOnPIN = system.touchAnswer, cold.enteringPIN,
+              let editor = pinWindow?.firstResponder as? NSTextView, editor.isFieldEditor
+        else { throw ProbeFailure(step: "PIN autofocus and embedded Touch ID after timeout") }
+        editor.insertText("01", replacementRange: NSRange(location: NSNotFound, length: 0))
+        touchOnPIN(true, nil)
+        try await wait("Touch ID while typing PIN reveals Brave") { guardApp.hasGrant(for: brave) && !brave.isHidden }
+        guardApp.lockNow()
+        guardApp.openBrave()
+        frames(b)
+        let keptScanning = camera.receive != nil
+        print("Still scanning after 12 initial mismatches: \(keptScanning)")
+        guard resumed, elapsed >= .seconds(10), elapsed < .seconds(11), cold.enteringPIN,
+              keptScanning else { throw ProbeFailure(step: "wake, warm-up or early rejection") }
+        frames(a)
+        try await wait("recover after initial misses") { guardApp.hasGrant(for: brave) }
+        guardApp.lockNow()
+        guardApp.openBrave()
+        let stalled = try prompt()
+        let stalledAt = SuspendingClock.now
+        camera.receive?(.preview(AVCaptureVideoPreviewLayer()))
+        try await Task.sleep(for: .seconds(11))
+        guard stalled.scanning, !stalled.enteringPIN else { throw ProbeFailure(step: "preview started the scan deadline") }
+        try await wait("bounded camera startup") { stalled.enteringPIN }
+        guard SuspendingClock.now - stalledAt >= .seconds(15), !stalled.message.contains("10 giây"),
+              camera.receive == nil, system.touchAnswer != nil, brave.isHidden
+        else { throw ProbeFailure(step: "camera stall must offer PIN and Touch ID without claiming a face timeout") }
+        guardApp.lockNow()
+        center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        guardApp.openBrave()
+        center.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        guardApp.lockNow()
+        try await Task.sleep(for: .milliseconds(550))
+        guard camera.receive == nil, !guardApp.hasGrant(for: brave) else { throw ProbeFailure(step: "cancel pending wake") }
         guardApp.openBrave()
         let stale = camera.receive
-        frames(b)
+        camera.receive?(.failed("Camera không khả dụng."))
         let pinPrompt = try prompt()
-        guard pinPrompt.canUseSystem, pinPrompt.pinFaces.count == 2, camera.receive == nil,
+        try await wait("touch on camera failure") { system.touchAnswer != nil }
+        guard pinPrompt.enteringPIN, pinPrompt.pinFaces.count == 2, camera.receive == nil,
               system.count == 0, brave.isHidden else { throw ProbeFailure(step: "mismatch must offer both fallbacks") }
         await pinPrompt.verifyPIN("8542", for: saved.id)
         guard !guardApp.hasGrant(for: brave), pinPrompt.pinError.contains("chưa đúng") else { throw ProbeFailure(step: "wrong profile PIN") }
@@ -186,7 +253,7 @@ private struct ProbeFailure: Error { let step: String }
         try await Task.sleep(nanoseconds: 2_100_000_000)
         await pinPrompt.verifyPIN("0123", for: saved.id)
         try await wait("profile PIN reveals Brave") { guardApp.hasGrant(for: brave) && !brave.isHidden }
-        guard system.count == 0 else { throw ProbeFailure(step: "PIN required a second factor") }
+        guard system.count == 0, system.touchAnswer == nil else { throw ProbeFailure(step: "PIN did not finish both methods") }
         guardApp.lockNow()
         guardApp.openBrave()
         let timed = try prompt()
@@ -200,8 +267,13 @@ private struct ProbeFailure: Error { let step: String }
         guard ContinuousClock.now - clock >= .seconds(10), ContinuousClock.now - clock < .seconds(12),
               camera.receive == nil, timed.message.contains("10 giây"), brave.isHidden, system.count == 0
         else { throw ProbeFailure(step: "missing or inaccurate no-face deadline") }
+        guard timed.enteringPIN, let latePINtouch = system.touchAnswer else { throw ProbeFailure(step: "missing concurrent PIN and Touch ID") }
         timed.useSystemAuthentication()
         try await wait("explicit system fallback") { system.answer != nil && brave.isHidden }
+        latePINtouch(true, nil)
+        try await Task.sleep(for: .milliseconds(100))
+        guard system.touchAnswer == nil, brave.isHidden, !guardApp.hasGrant(for: brave),
+              system.localizedFallbackTitle == "Dùng mật khẩu Mac" else { throw ProbeFailure(step: "password handoff or stale Touch ID") }
         system.answer?(true, nil)
         system.answer = nil
         try await wait("Mac reveals Brave") { guardApp.hasGrant(for: brave) && !brave.isHidden }
@@ -283,7 +355,7 @@ private struct ProbeFailure: Error { let step: String }
         try await wait("healthy face with unreadable neighbors") { guardApp.hasGrant(for: brave) && !brave.isHidden }
         guardApp.lockNow()
         guardApp.openBrave()
-        frames(b)
+        camera.receive?(.failed("Camera không khả dụng."))
         try await prompt().verifyPIN("0147", for: healthy.id)
         try await wait("healthy PIN with unreadable neighbors") { guardApp.hasGrant(for: brave) && !brave.isHidden }
         guardApp.lockNow()

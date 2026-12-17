@@ -63,11 +63,21 @@ private final class ProbeContext: LAContext, @unchecked Sendable {
             if !approved && !listening {
                 print("requested=\(context.requested) visible=\(visible) key=\(content?.window?.isKeyWindow == true) context=\(prompt.touchContext === context) scanning=\(prompt.scanning)")
             }
+            if !approved && listening {
+                camera.receive?(.failed("Camera not available"))
+                try? await Task.sleep(for: .seconds(1))
+                let pinIcon = content.flatMap { icon(in: $0) }
+                guard approved || (prompt.enteringPIN && camera.receive == nil &&
+                    prompt.touchContext === context && pinIcon === native &&
+                    pinIcon?.window?.isKeyWindow == true && pinIcon?.isHiddenOrHasHiddenAncestor == false &&
+                    (app.keyWindow?.firstResponder as? NSTextView)?.isFieldEditor == true)
+                else { print("FAIL: embedded Touch ID or PIN focus lost at handoff"); exit(1) }
+            }
             prompt.cancel()
             guard approved || listening else {
                 print("FAIL: macOS ended embedded authentication during the live camera session"); exit(1)
             }
-            print(approved ? "PASS: physical Touch ID completed" : "PASS: embedded Touch ID remained available during camera scan")
+            print(approved ? "PASS: physical Touch ID completed" : "PASS: embedded Touch ID remained available during camera scan and PIN entry")
             exit(0)
         }
         app.run()

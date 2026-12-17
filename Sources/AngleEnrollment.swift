@@ -7,16 +7,45 @@ struct FaceAngles {
 }
 
 struct AngleEnrollment {
-    private enum ViewAngle: CaseIterable {
-        case front, sideA, sideB, down, up
+    enum Mode: Hashable {
+        case circle, five
+        var goal: Int { self == .circle ? 9 : 5 }
     }
 
+    // Clockwise in the mirrored preview. The first stored template stays frontal.
+    enum ViewAngle: Int, CaseIterable {
+        case front = -1, up, upperRight, right, lowerRight, down, lowerLeft, left, upperLeft
+
+        var guide: String {
+            switch self {
+            case .front: return uiText("Nhìn thẳng vào camera", "Look straight at the camera")
+            case .up: return uiText("Nâng nhẹ cằm", "Lift your chin slightly")
+            case .upperRight: return uiText("Quay sang phải và nâng nhẹ cằm", "Turn right and lift your chin slightly")
+            case .right: return uiText("Quay nhẹ sang phải", "Turn slightly right")
+            case .lowerRight: return uiText("Quay sang phải và hạ nhẹ cằm", "Turn right and lower your chin slightly")
+            case .down: return uiText("Hạ nhẹ cằm", "Lower your chin slightly")
+            case .lowerLeft: return uiText("Quay sang trái và hạ nhẹ cằm", "Turn left and lower your chin slightly")
+            case .left: return uiText("Quay nhẹ sang trái", "Turn slightly left")
+            case .upperLeft: return uiText("Quay sang trái và nâng nhẹ cằm", "Turn left and lift your chin slightly")
+            }
+        }
+    }
+
+    struct Ring: Equatable {
+        let captured: Set<ViewAngle>
+        let suggested: ViewAngle?
+        let position: Double?  // Radians clockwise from 12 o'clock.
+    }
+
+    let mode: Mode
     private let existingReference: FacePrint?
-    init(existingReference: FacePrint? = nil) {
+    init(mode: Mode = .five, existingReference: FacePrint? = nil) {
+        self.mode = mode
         self.existingReference = existingReference
     }
 
     private var saved = [ViewAngle: [FacePrint]]()
+    private var lastCaptured: ViewAngle = .front
     private var neutral = FaceAngles(yaw: 0, pitch: 0)
     private var lastPose: FaceAngles?
     private var target: ViewAngle?
@@ -28,9 +57,21 @@ struct AngleEnrollment {
     private var matchedFrontFrames = 0
 
     var count: Int { saved.count }
+    var goal: Int { mode.goal }
+    var ring: Ring? {
+        guard mode == .circle, saved[.front] != nil else { return nil }
+        let captured = Set(saved.keys).subtracting([.front])
+        let next = (1...8).compactMap { ViewAngle(rawValue: (lastCaptured.rawValue + $0) % 8) }
+            .first { !captured.contains($0) }
+        let motion = lastPose.map(offset)
+        let position = motion.flatMap { $0.radius >= 0.45 ? $0.angle : nil }
+        return Ring(captured: captured, suggested: needsConfirmation ? nil : target ?? next,
+                    position: needsConfirmation || needsCloserPose ? nil : position)
+    }
+
     var progress: Double {
         let fraction = Double(held.count) / Double(requiredFrames)
-        return (Double(count) + fraction) / 5
+        return (Double(count) + fraction) / Double(goal)
     }
     var profile: FaceProfile? {
         guard saved[.front] != nil else { return nil }
@@ -39,12 +80,20 @@ struct AngleEnrollment {
     var guide: String {
         if needsConfirmation { return uiText("Nhìn thẳng lại để tiếp tục các góc đã thu", "Face the camera again to continue") }
         if needsCloserPose { return uiText("Quay nhẹ về chính diện để đối chiếu khuôn mặt.", "Turn slightly toward the camera so your face can be verified.") }
+        if mode == .circle {
+            if count == goal { return uiText("Đã thu đủ 9 góc", "All 9 angles captured") }
+            if target != nil { return uiText("Giữ yên một chút…", "Hold for a moment…") }
+            if let pose = lastPose, count > 0, !withinRange(pose) {
+                return uiText("Quay nhẹ về giữa, mắt hướng vào màn hình", "Turn back slightly and keep looking at the screen")
+            }
+            return (ring?.suggested ?? .front).guide
+        }
         if target == .down { return uiText("Đã thấy góc cúi, giữ yên một chút…", "Chin down. Hold still for a moment…") }
         if target == .up { return uiText("Đã thấy góc ngẩng, giữ yên một chút…", "Chin up. Hold still for a moment…") }
         if target != nil { return uiText("Đúng hướng rồi, giữ một chút…", "Hold that angle for a moment…") }
         if saved[.front] == nil { return uiText("Nhìn thẳng vào camera", "Look straight at the camera") }
-        if saved[.sideA] == nil && saved[.sideB] == nil { return uiText("Quay nhẹ sang một bên", "Turn slightly to one side") }
-        if saved[.sideA] == nil || saved[.sideB] == nil { return uiText("Nhìn về giữa, rồi quay nhẹ sang bên còn lại.", "Face forward, then turn slightly to the other side.") }
+        if saved[.left] == nil && saved[.right] == nil { return uiText("Quay nhẹ sang một bên", "Turn slightly to one side") }
+        if saved[.left] == nil || saved[.right] == nil { return uiText("Nhìn về giữa, rồi quay nhẹ sang bên còn lại.", "Face forward, then turn slightly to the other side.") }
         if saved[.down] == nil || saved[.up] == nil {
             let down = saved[.down] == nil
             if let pose = lastPose {
@@ -69,7 +118,7 @@ struct AngleEnrollment {
     }
 
     mutating func observe(_ sample: FacePrint?, _ pose: FaceAngles?) {
-        guard count < 5 else { return }
+        guard count < goal else { return }
         guard let sample, let pose, pose.yaw.isFinite, pose.pitch.isFinite else {
             interrupt()
             return
@@ -122,20 +171,40 @@ struct AngleEnrollment {
             neutral = FaceAngles(yaw: heldAngles.map(\.yaw).reduce(0,+) / n,
                                  pitch: heldAngles.map(\.pitch).reduce(0,+) / n)
         }
-        // Extra small-motion frames confirm the pose. Keep the same number
-        // of templates per angle and the existing 12-sample profile format.
-        var templates = angle == .front ? held : Array(held.suffix(2))
-        // Only the frontal anchor needs an embedding for future updates.
-        for index in templates.indices where angle != .front || index != 0 {
+        // Four frontal samples plus up to eight others fit the existing format.
+        var templates = angle == .front ? held : Array(held.suffix(mode == .circle ? 1 : 2))
+        // One embedding per direction. Consecutive frames of the same hold
+        // can never count as two independent angles when unlocking.
+        for index in templates.indices.dropFirst() {
             templates[index].enrollmentEmbedding = nil
         }
         saved[angle] = templates
+        lastCaptured = angle
         clearHold()
+    }
+
+    // Normalize the smaller vertical range of comfortable head motion. Yaw
+    // is measured on the unmirrored frame, while the preview is mirrored.
+    private func offset(_ pose: FaceAngles) -> (radius: Double, angle: Double) {
+        let x = (neutral.yaw - pose.yaw) / 12
+        let y = (neutral.pitch - pose.pitch) / 9
+        return (hypot(x, y), atan2(x, y))
+    }
+
+    private func withinRange(_ pose: FaceAngles) -> Bool {
+        abs(pose.yaw - neutral.yaw) <= 35 && abs(pose.pitch - neutral.pitch) <= 30
     }
 
     private func classify(_ pose: FaceAngles) -> (ViewAngle, Int)? {
         if saved[.front] == nil {
             return abs(pose.yaw) <= 12 && abs(pose.pitch) <= 22 ? (.front, 4) : nil
+        }
+        if mode == .circle {
+            let motion = offset(pose)
+            guard withinRange(pose), motion.radius >= 0.60 else { return nil }
+            let sector = (Int((motion.angle * 4 / .pi).rounded()) + 8) % 8
+            guard let angle = ViewAngle(rawValue: sector) else { return nil }
+            return (angle, motion.radius >= 0.9 ? 2 : 4)
         }
         let yaw = pose.yaw - neutral.yaw
         let pitch = pose.pitch - neutral.pitch
@@ -145,7 +214,7 @@ struct AngleEnrollment {
             if nod && (!turn || abs(pitch) / minNod >= abs(yaw) / minTurn) {
                 return pitch > 0 ? .down : .up
             }
-            if turn { return yaw > 0 ? .sideA : .sideB }
+            if turn { return yaw > 0 ? .left : .right }
             return nil
         }
         if let angle = direction(minTurn: 10, minNod: 6) { return (angle, 2) }
@@ -153,7 +222,7 @@ struct AngleEnrollment {
         // the same signed movement is still present and neither axis is strong.
         if let target, target == (pitch > 0 ? .down : .up),
            (3.5...30).contains(abs(pitch)), abs(yaw) <= 16 { return (target, requiredFrames) }
-        if let target, target == (yaw > 0 ? .sideA : .sideB),
+        if let target, target == (yaw > 0 ? .left : .right),
            (5...35).contains(abs(yaw)), abs(pitch) <= 14 { return (target, requiredFrames) }
         if let angle = direction(minTurn: 5, minNod: 3.5) { return (angle, 4) }
         return nil
