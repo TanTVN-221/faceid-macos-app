@@ -40,7 +40,7 @@ private final class FixtureAuth: LAContext, @unchecked Sendable {
                     }
                     return view.subviews.contains(where: containsIcon)
                 }
-                return NSApp.windows.filter { $0.title == "Mở khóa Brave" && $0.isVisible }
+                return NSApp.windows.filter { $0.delegate is FaceUnlockPrompt && $0.isVisible }
                     .compactMap(\.contentView).contains(where: containsIcon)
             }
             touchAnswer = reply
@@ -97,7 +97,7 @@ private struct ProbeFailure: Error { let step: String }
         let camera = FixtureCamera()
         let system = FixtureAuth()
         var pid: pid_t = -1
-        let guardApp = GuardApp(defaults: defaults, protectedBundleID: target, faceLibrary: library, makeUnlockCapture: { camera },
+        let guardApp = GuardApp(defaults: defaults, faceLibrary: library, makeUnlockCapture: { camera },
                                 makeAuthContext: { system }, tracksProcess: { $0.processIdentifier == pid })
         guardApp.applicationDidFinishLaunching(Notification(name: .init("probe")))
         let exe = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
@@ -116,7 +116,7 @@ private struct ProbeFailure: Error { let step: String }
             for _ in 0..<12 { camera.receive?(.frame(sample, "test")) }
         }
         func prompt() throws -> FaceUnlockPrompt {
-            guard let prompt = NSApp.windows.first(where: { $0.title == "Mở khóa Brave" && $0.isVisible })?.delegate as? FaceUnlockPrompt
+            guard let prompt = NSApp.windows.first(where: { $0.delegate is FaceUnlockPrompt && $0.isVisible })?.delegate as? FaceUnlockPrompt
             else { throw ProbeFailure(step: "missing unlock prompt") }
             return prompt
         }
@@ -158,7 +158,7 @@ private struct ProbeFailure: Error { let step: String }
         try await wait("Touch ID alone reveals Brave") { guardApp.hasGrant(for: brave) && !brave.isHidden }
         guard camera.receive == nil else { throw ProbeFailure(step: "Touch ID left camera on") }
         guardApp.lockNow()
-        guardApp.openBrave()
+        guardApp.openApplication(target)
         try await wait("embedded Touch ID ready on reopen") { system.touchAnswer != nil }
         for _ in 0..<12 { staleFace?(.frame(a, "late")) }
         guard !guardApp.hasGrant(for: brave), let cancelTouch = system.touchAnswer else {
@@ -179,7 +179,7 @@ private struct ProbeFailure: Error { let step: String }
         }
         // Simulate overlapping sleep/display events locally, without putting the Mac to sleep.
         let center = NSWorkspace.shared.notificationCenter
-        guardApp.openBrave()
+        guardApp.openApplication(target)
         let beforeSleep = camera.receive
         let startsBeforeSleep = camera.starts
         center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
@@ -195,7 +195,7 @@ private struct ProbeFailure: Error { let step: String }
         guard !guardApp.hasGrant(for: brave), brave.isHidden else { throw ProbeFailure(step: "pre-sleep grant") }
         print("Resume once after overlapping wake events: \(resumed)")
         guardApp.lockNow()
-        guardApp.openBrave()
+        guardApp.openApplication(target)
         let cold = try prompt()
         camera.receive?(.preview(AVCaptureVideoPreviewLayer()))
         try await Task.sleep(for: .seconds(2))
@@ -213,7 +213,7 @@ private struct ProbeFailure: Error { let step: String }
         touchOnPIN(true, nil)
         try await wait("Touch ID while typing PIN reveals Brave") { guardApp.hasGrant(for: brave) && !brave.isHidden }
         guardApp.lockNow()
-        guardApp.openBrave()
+        guardApp.openApplication(target)
         frames(b)
         let keptScanning = camera.receive != nil
         print("Still scanning after 12 initial mismatches: \(keptScanning)")
@@ -222,7 +222,7 @@ private struct ProbeFailure: Error { let step: String }
         frames(a)
         try await wait("recover after initial misses") { guardApp.hasGrant(for: brave) }
         guardApp.lockNow()
-        guardApp.openBrave()
+        guardApp.openApplication(target)
         let stalled = try prompt()
         let stalledAt = SuspendingClock.now
         camera.receive?(.preview(AVCaptureVideoPreviewLayer()))
@@ -234,12 +234,12 @@ private struct ProbeFailure: Error { let step: String }
         else { throw ProbeFailure(step: "camera stall must offer PIN and Touch ID without claiming a face timeout") }
         guardApp.lockNow()
         center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
-        guardApp.openBrave()
+        guardApp.openApplication(target)
         center.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
         guardApp.lockNow()
         try await Task.sleep(for: .milliseconds(550))
         guard camera.receive == nil, !guardApp.hasGrant(for: brave) else { throw ProbeFailure(step: "cancel pending wake") }
-        guardApp.openBrave()
+        guardApp.openApplication(target)
         let stale = camera.receive
         camera.receive?(.failed("Camera không khả dụng."))
         let pinPrompt = try prompt()
@@ -255,7 +255,7 @@ private struct ProbeFailure: Error { let step: String }
         try await wait("profile PIN reveals Brave") { guardApp.hasGrant(for: brave) && !brave.isHidden }
         guard system.count == 0, system.touchAnswer == nil else { throw ProbeFailure(step: "PIN did not finish both methods") }
         guardApp.lockNow()
-        guardApp.openBrave()
+        guardApp.openApplication(target)
         let timed = try prompt()
         let clock = ContinuousClock.now
         camera.receive?(.preview(AVCaptureVideoPreviewLayer()))
@@ -278,14 +278,14 @@ private struct ProbeFailure: Error { let step: String }
         system.answer = nil
         try await wait("Mac reveals Brave") { guardApp.hasGrant(for: brave) && !brave.isHidden }
         guardApp.lockNow()
-        guardApp.openBrave()
+        guardApp.openApplication(target)
         camera.receive?(.failed("Camera không khả dụng."))
         guard try prompt().canUseSystem, camera.receive == nil else { throw ProbeFailure(step: "camera failure") }
         try prompt().useSystemAuthentication()
         system.answer?(false, nil)
         system.answer = nil
         try await Task.sleep(nanoseconds: 200_000_000)
-        guardApp.openBrave()
+        guardApp.openApplication(target)
         let interrupted = camera.receive
         guardApp.lockNow()
         for _ in 0..<12 {
@@ -293,8 +293,8 @@ private struct ProbeFailure: Error { let step: String }
             interrupted?(.frame(a, "late"))
         }
         guard !guardApp.hasGrant(for: brave), brave.isHidden else { throw ProbeFailure(step: "stale grant") }
-        guardApp.openBrave()
-        guard let cancelWindow = NSApp.windows.first(where: { $0.title == "Mở khóa Brave" && $0.isVisible }) else {
+        guardApp.openApplication(target)
+        guard let cancelWindow = NSApp.windows.first(where: { $0.delegate is FaceUnlockPrompt && $0.isVisible }) else {
             throw ProbeFailure(step: "cancel window absent")
         }
         cancelWindow.performClose(nil)
@@ -315,7 +315,7 @@ private struct ProbeFailure: Error { let step: String }
         try library.delete(second.id)
         try library.delete(saved.id)
         let starts = camera.starts
-        guardApp.openBrave()
+        guardApp.openApplication(target)
         guard system.answer == nil, camera.starts == starts, try prompt().pinFaces.isEmpty else { throw ProbeFailure(step: "empty library") }
         guardApp.lockNow()
 
@@ -323,7 +323,7 @@ private struct ProbeFailure: Error { let step: String }
             kSecAttrService as String: suite, kSecAttrAccount as String: "no-pin",
             kSecValueData as String: try JSONEncoder().encode(FaceProfile(samples: [a,a,a])!)]
         guard SecItemAdd(legacy as CFDictionary, nil) == errSecSuccess else { throw ProbeFailure(step: "PIN-less profile seed") }
-        guardApp.openBrave()
+        guardApp.openApplication(target)
         let pendingPIN = try prompt()
         guard camera.starts == starts, pendingPIN.canUseSystem, pendingPIN.message.contains("Đặt PIN"),
               !guardApp.hasGrant(for: brave) else { throw ProbeFailure(step: "PIN-less face was eligible") }
@@ -349,12 +349,12 @@ private struct ProbeFailure: Error { let step: String }
         guard mixed.profiles.map(\.face) == [healthy], Set(mixed.unreadable.map(\.id)) == ["blocked", "damaged"] else {
             throw ProbeFailure(step: "isolate unreadable Keychain item")
         }
-        guardApp.openBrave()
+        guardApp.openApplication(target)
         guard try prompt().pinFaces == [healthy] else { throw ProbeFailure(step: "mixed library PIN options") }
         frames(a)
         try await wait("healthy face with unreadable neighbors") { guardApp.hasGrant(for: brave) && !brave.isHidden }
         guardApp.lockNow()
-        guardApp.openBrave()
+        guardApp.openApplication(target)
         camera.receive?(.failed("Camera không khả dụng."))
         try await prompt().verifyPIN("0147", for: healthy.id)
         try await wait("healthy PIN with unreadable neighbors") { guardApp.hasGrant(for: brave) && !brave.isHidden }
@@ -362,7 +362,7 @@ private struct ProbeFailure: Error { let step: String }
         try library.delete(healthy.id)
         let startsAfterMixed = camera.starts
         let before = system.count
-        guardApp.openBrave()
+        guardApp.openApplication(target)
         guard try prompt().message.contains("Kiểm tra quyền đọc mẫu"), camera.starts == startsAfterMixed,
               before == system.count, !guardApp.hasGrant(for: brave) else { throw ProbeFailure(step: "unexpected Keychain/system prompt") }
         try prompt().useSystemAuthentication()

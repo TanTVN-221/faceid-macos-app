@@ -1,22 +1,24 @@
 # Brave Guard for macOS
 
-**[Download BraveGuard.dmg](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.7.1/BraveGuard.dmg) · [v0.7.1 pre-release](https://github.com/TanTVN-221/faceid-macos-app/releases/tag/v0.7.1) · By Nhật Tân**
+**[Download BraveGuard.dmg](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.8.0/BraveGuard.dmg) · [v0.8.0 pre-release](https://github.com/TanTVN-221/faceid-macos-app/releases/tag/v0.8.0) · By Nhật Tân**
 
-Brave Guard hides Brave’s windows and asks you to unlock them before you return to browsing. Look at the camera or use Touch ID while the camera is scanning. If the scan fails, you can use a four-digit profile PIN or your Mac password.
+Brave Guard hides the windows of Mac apps you choose. Unlock an app with Touch ID or your Mac password. If you enable the camera, you can also use your face or enter a four-digit profile PIN after a failed scan.
 
-> **Privacy limits.** Try Brave Guard with a non-sensitive page first. An earlier on-screen test recorded two frames with readable text while a locked Brave window was being hidden again. A tab title or page content can appear briefly. The Mac webcam uses 2D images and lacks the depth and infrared checks of [Apple Face ID](https://support.apple.com/en-us/102381). A photo, video or another person could fool it. Brave Guard controls window visibility. Anyone with access to your Mac account can still access the browser data on disk.
+![Applications in Brave Guard 0.8.0 with three protected apps and two unselected apps.](docs/images/applications.png)
 
-## What’s new in v0.7.1
+> **Try each app with non-sensitive content first.** macOS may display a window before Brave Guard can hide it. An earlier test recorded two readable frames in Brave. Some apps may refuse to hide. Brave Guard can’t prevent a process from running, hide notifications, encrypt files or protect your apps when Guard is closed. Its 2D webcam check lacks the depth and infrared checks of [Apple Face ID](https://support.apple.com/en-us/102381). A photo, video or another person could fool it.
 
-- **More angles.** Choose a guided nine-angle scan or a shorter five-angle scan. If you already have a profile, use **Faces → Update angles** to add the new views and keep your PIN.
-- **More time after wake.** Camera startup no longer uses up the ten-second scan. An interrupted scan restarts once the Mac wakes and the screen unlocks.
-- **Faster fallback.** The PIN field opens automatically after a failed scan. You can still use Touch ID while typing or choose **Mac password…**.
+## What’s new in v0.8.0
+
+- **Choose your apps.** Search in **Applications** or use **Add…** to select one or more apps. Brave is optional. Existing Brave protection settings carry over. Other apps start with protection off.
+- **Unlock separately.** If you open two locked apps, the second waits. Approving the first unlocks only that app. Canceling leaves it locked and moves to the next request.
+- **Lock one or all.** Use the shield menu to lock a single app or choose **Lock all**. Screen lock and sleep revoke all access.
 
 ## 1. Install Brave Guard
 
-You’ll need **macOS 13 or later** and **Brave Stable**, the regular release of the browser. The packaged installer is for **Apple silicon** Macs. To check yours, open **Apple menu → About This Mac** and look for an Apple M-series chip.
+The [v0.8.0 installer](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.8.0/BraveGuard.dmg) is for **Apple silicon Macs running macOS 13 or later**. To check your Mac, choose **Apple menu → About This Mac** and look for an Apple M-series chip. You can also [build from source](#build-from-source).
 
-Download the disk image above or [build from source](#build-from-source). The pre-release uses an ad-hoc signature. macOS may ask for confirmation before opening it. You can check the installer’s SHA-256 against the value on the release page.
+This pre-release uses an ad-hoc signature. macOS may prevent it from opening. You can compare the installer’s SHA-256 checksum with the value on the [release page](https://github.com/TanTVN-221/faceid-macos-app/releases/tag/v0.8.0).
 
 1. Open `BraveGuard.dmg` and drag **Brave Guard** into **Applications**. If you’re updating, choose **Quit Brave Guard…** from the shield menu first, then choose **Replace** when Finder asks.
 2. Open **Brave Guard** from Applications. Use Touch ID or your Mac login password to open its settings. macOS asks again each time you reopen the settings window.
@@ -24,11 +26,21 @@ Download the disk image above or [build from source](#build-from-source). The pr
 
 Closing the settings window leaves Brave Guard running. To get back to it, click the **shield** in the menu bar at the top of your screen and choose **Open Brave Guard**.
 
-## 2. Register a face and set its required PIN
+## 2. Choose apps to protect
+
+1. Open **Applications** in the sidebar. Search for an app by name and turn on its switch. Confirm with Touch ID or your Mac password. An open app may disappear as soon as you confirm.
+2. If you can’t find an app, click **Add…**, select its `.app` file and click **Protect**. Hold Command to select several apps. App names may follow your Mac’s language.
+3. Click **Open…** next to a protected app. Confirm the app name in the prompt and authenticate. Use **Lock now** to hide it again. To stop protecting it, turn off its switch and confirm.
+
+Brave Guard supports ordinary Mac apps with windows. It skips background helpers, menu-bar-only apps, Brave Guard itself and certain system apps such as Finder and System Settings. If you see **Could not hide windows**, the content may still be visible. Close that app manually.
+
+## 3. Optional face unlock and required profile PIN
+
+Skip this section if you prefer Touch ID or your Mac password. **Every enrolled profile with a current PIN can unlock every selected app** when face unlock is on.
 
 Open **Faces**. The bottom of the sidebar shows the author and installed version. Select **Add face** and enter a profile name. If you already have a profile, choose **Update angles** beside its name. Updating keeps your PIN and original front-facing reference.
 
-![Faces in light mode showing Update angles, Compare and version 0.7.1.](docs/images/faces.png)
+![Faces in light mode showing Update angles, Compare and version 0.8.0.](docs/images/faces.png)
 
 Choose a scan mode and click **Start scan**. Allow camera access if macOS asks.
 
@@ -54,23 +66,23 @@ During enrollment, the bundled SFace model compares each new angle with the orig
 
 Unlock and **Compare** use SFace for profiles with a front-facing SFace sample. New scans also save one SFace sample per additional direction. Two supporting directions can help verify a turned face that still resembles the front view. Profiles from before SFace continue to use the older texture comparison until you choose **Update angles**.
 
-## 3. Turn on protection and try your first unlock
+## 4. Try face unlock
 
-1. In **Settings**, turn on **Protect Brave windows**. Read the preview notice and choose **Enable for testing**.
-2. Turn on **Scan my face when Brave opens** and approve the change with Touch ID or your Mac password. Leave this switch off if you prefer the standard macOS authentication prompt.
-3. Click **Lock Brave now**. Settings closes. From the shield menu in the menu bar, choose **Open Brave…**. In the **Unlock Brave** window, look at the camera. If **Use Touch ID** appears, you can rest an enrolled finger on your keyboard’s Touch ID sensor **while the camera is scanning**. The first successful method opens Brave.
+1. In **Settings**, turn on **Scan my face when a protected app opens**. Confirm with Touch ID or your Mac password. This setting applies to all protected apps and locks them again.
+2. Click the menu bar **shield**, choose a protected app, then choose **Open…** under its name. When starting a closed app from this menu, Brave Guard asks for approval before launching it.
+3. Look at the camera. If **Use Touch ID** appears, you can rest an enrolled finger on the Touch ID sensor **while the camera is scanning**. The first successful method unlocks that app.
 
-Brave stays unlocked when you switch between apps in the same session. Use **shield menu → Lock Brave now** to lock it again. Quitting Brave, locking your Mac’s screen, or putting the Mac to sleep also locks Brave.
+Switching to another app leaves the first one unlocked. Quitting a protected app ends its unlock session. To lock it without quitting, choose its name in the shield menu and click **Lock now**. **Lock all** also cancels any waiting requests.
 
 ### If the face scan fails
 
 Brave Guard starts its **10-second** scan with the first analyzed frame. An initial mismatch gives you time to adjust your position. If the camera fails or sends no frames for 15 seconds during startup, the app goes directly to the fallback screen. Sleep or a locked screen cancels authentication. An interrupted Brave Guard prompt starts a fresh check when the Mac is ready again.
 
-If your profile has a current PIN, the four boxes appear automatically. Select your profile if needed, type your PIN and press **Return** or click **Unlock**. You can also touch the Touch ID sensor while entering the PIN. Either method can unlock Brave on its own.
+If your profile has a current PIN, the four boxes appear automatically. Select your profile if needed, type your PIN and press **Return** or click **Unlock**. You can also touch the Touch ID sensor while entering the PIN. Either method can unlock the requested app on its own.
 
 ![The PIN form opens automatically with Touch ID and a separate Mac password button.](docs/images/unlock-options.png)
 
-Choose **Mac password…** to use the macOS authentication dialog. If it offers Touch ID first, choose **Use Mac password** there. Enter your Mac password only in the system dialog. **Cancel** leaves Brave locked.
+Choose **Mac password…** to use the macOS authentication dialog. If it offers Touch ID first, choose **Use Mac password** there. Enter your Mac password only in the system dialog. **Cancel** leaves the requested app locked.
 
 ![The PIN window with three filled boxes. Touch ID remains available.](docs/images/enter-pin.png)
 
@@ -85,7 +97,8 @@ Choose **Mac password…** to use the macOS authentication dialog. If it offers 
 
 ## Troubleshooting
 
-- **The camera doesn’t start.** Check that **Scan my face when Brave opens** is on. If you previously denied camera access, open Brave Guard’s **Settings**, click **Open camera privacy settings…**, and allow Brave Guard to use the camera.
+- **An app moved or can’t be verified.** Use **Applications → Add…** to select the trusted copy again. If you have several copies, keep only the intended copy running.
+- **The camera doesn’t start.** Check that **Scan my face when a protected app opens** is on. If you previously denied camera access, open Brave Guard’s **Settings**, click **Open camera privacy settings…**, and allow Brave Guard to use the camera.
 - **My face stops matching when I move.** Center one face in the frame so both eyes are visible. Move a little closer if prompted. Choose **Faces → Update angles → Circle · 9 angles** and scan at your usual working distance.
 - **I don’t see the PIN field, or I’ve forgotten my PIN.** The PIN option appears after an unsuccessful scan if a profile has a four-digit PIN. For a profile with a missing or older six-digit PIN, open Brave Guard with Touch ID or your Mac password and choose **Faces → Set PIN**. The existing face becomes available immediately after you save the new PIN. To change a current PIN, choose **Faces → PIN**.
 - **Brave Guard can’t read my profile after an update.** Choose **Settings → Check profile access…** and follow the Keychain prompt if macOS asks for permission. Settings lists any profiles it still cannot read. Your other readable profiles and their PINs remain available.
@@ -100,6 +113,8 @@ To build it, install Apple’s command line tools with `xcode-select --install` 
 make dmg
 ```
 
-Open the resulting `build/BraveGuard.dmg` and follow the installation steps above. To run the automated tests, use `make test`. To try the nine-angle scan and a fresh camera comparison without saving a profile, run `make test-webcam` and follow the prompts in the test window.
+Open the resulting `build/BraveGuard.dmg` and follow the installation steps above. Run `make test` for automated checks. In a logged-in desktop session, `make test-multi` opens three temporary test apps and checks independent locking, authentication order, cancellation and wake behavior with simulated authentication. The display may briefly go black during these tests.
+
+To try the nine-angle scan and a fresh camera comparison without saving a profile, run `make test-webcam` and follow the prompts in the test window.
 
 The bundled face recognition model is a Core ML conversion of [OpenCV Zoo SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface). Its [Apache 2.0 license](Resources/SFace/LICENSE) ships with the app. The build uses the included model and requires no Python packages or model download.

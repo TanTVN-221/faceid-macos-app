@@ -1,6 +1,6 @@
 import AppKit
 
-/// Covers displays while an observed Brave window is being hidden.
+/// Covers displays while a protected app is being hidden.
 @MainActor
 final class PrivacyCurtain {
     private var panels: [NSPanel] = []

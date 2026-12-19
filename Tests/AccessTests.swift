@@ -20,7 +20,7 @@ struct AccessTests {
         let failed = state.begin(.open(brave))!
         precondition(!state.finish(failed, success: false, pids: [21]))
         precondition(!state.permits(brave, pid: 21))
-        let admin = state.begin(.disable)!
+        let admin = state.begin(.changeProtection(false))!
         precondition(state.finish(admin, success: true, pids: [21]))
         precondition(!state.permits(brave, pid: 21))
         let quitting = state.begin(.quit)!
@@ -37,6 +37,36 @@ struct AccessTests {
         precondition(state.finish(delayed, success: true, pids: []))
         state.lockAll()
         precondition(!state.bindLaunch(delayed, app: brave, pid: 35))
+        let a = state.begin(.open(brave))!
+        precondition(!state.enqueue(brave))
+        precondition(state.enqueue(second) && !state.enqueue(second))
+        precondition(state.enqueue("third") && state.nextOpen() == nil)
+        state.lock("third")
+        precondition(state.finish(a, success: true, pids: [42]))
+        precondition(state.nextOpen() == second && state.nextOpen() == nil)
+        let b = state.begin(.open(second))!
+        precondition(state.finish(b, success: true, pids: [43]))
+        state.lock(brave)
+        precondition(!state.permits(brave, pid: 42) && state.permits(second, pid: 43))
+        let start = state.begin(.open(brave))!
+        precondition(state.finish(start, success: true, pids: []))
+        precondition(state.enqueue("third") && state.nextOpen() == nil)
+        state.lockAll()
+        precondition(state.nextOpen() == nil && !state.permits(second, pid: 43))
+        precondition(!state.bindLaunch(start, app: brave, pid: 42))
+        var hiding = HideTracker()
+        hiding.update(visible: [21], now: 0)
+        precondition(hiding.needsCover && hiding.failures.isEmpty)
+        hiding.update(visible: [21, 22], now: 1.2)
+        precondition(hiding.needsCover && hiding.failures == [21])
+        hiding.update(visible: [21], now: 1.4)
+        precondition(!hiding.needsCover && hiding.failures == [21])
+        hiding.update(visible: [], now: 2)
+        precondition(!hiding.needsCover && hiding.failures.isEmpty)
+        hiding.update(visible: [21], now: 3)
+        precondition(hiding.needsCover && hiding.failures.isEmpty)
+        print("PASS · independent hide timeouts and recovery")
+        print("PASS · independent grants, FIFO, deduplication and cancellation during launch")
         print("PASS · initial lock, duplicate prompts, stale replies, PID binding, fallback failure, admin isolation, relock and delayed launch")
     }
 }

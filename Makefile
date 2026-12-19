@@ -116,3 +116,18 @@ $(WEBCAM_PROBE)/MacOS/WebcamEnrollmentProbe: Tests/WebcamEnrollmentProbe.swift $
 .PHONY: test-webcam
 test-webcam: $(WEBCAM_PROBE)/MacOS/WebcamEnrollmentProbe
 	"$<"
+
+.PHONY: test-multi
+test-multi: $(BUILD)/multi-probe
+	"$<"
+
+$(BUILD)/multi-probe: Tests/MultiAppProbe.swift $(filter-out Sources/Main.swift,$(SOURCES)) Makefile | $(BUILD)/BrowserFixture.app/Contents/MacOS/BrowserFixture
+	$(SWIFT) -parse-as-library $(filter %.swift,$^) -o "$@"
+	@set -eu; for label in A B C; do \
+		app="$(BUILD)/Fixture$$label.app"; \
+		ditto "$(BUILD)/BrowserFixture.app" "$$app"; \
+		plutil -replace CFBundleIdentifier -string "local.javis.Fixture$$label" "$$app/Contents/Info.plist"; \
+		plutil -replace CFBundleName -string "Fixture$$label" "$$app/Contents/Info.plist"; \
+		plutil -replace CFBundleDisplayName -string "Fixture$$label" "$$app/Contents/Info.plist"; \
+		codesign --force --sign - "$$app"; \
+	done

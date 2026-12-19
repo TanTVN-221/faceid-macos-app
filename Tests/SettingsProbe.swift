@@ -60,7 +60,9 @@ private struct Failed: Error { let check: String }
         defer { if sheet.sheetParent != nil { window.endSheet(sheet) } }
         func editor(with value: String, stage: String) async throws -> NSTextView {
             for _ in 0..<40 {
-                if let editor = sheet.firstResponder as? NSTextView, editor.isFieldEditor, editor.string == value {
+                // AppKit can create the editor before the sheet receives keyboard events.
+                if sheet.isKeyWindow, let editor = sheet.firstResponder as? NSTextView,
+                   editor.isFieldEditor, editor.string == value {
                     return editor
                 }
                 try await Task.sleep(nanoseconds: 50_000_000)
@@ -110,6 +112,11 @@ private struct Failed: Error { let check: String }
             content.cacheDisplay(in: content.bounds, to: rep)
             try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
         }
+        // The mock owner prompt never brings the application to the foreground.
+        app.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        for _ in 0..<60 where !window.isKeyWindow { try await Task.sleep(nanoseconds: 50_000_000) }
+        guard window.isKeyWindow else { throw Failed(check: "settings test window not active") }
         try await verifyPINFocus(in: window, paste: false)
         try await verifyPINFocus(in: window, paste: true)
         owner.setFaceUnlock(true)

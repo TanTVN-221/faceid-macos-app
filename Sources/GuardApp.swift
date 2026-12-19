@@ -4,7 +4,6 @@ import ServiceManagement
 
 @MainActor
 final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableObject {
-    private let brave: String
     private let workspace = NSWorkspace.shared
     private let defaults: UserDefaults
     private let faceLibrary: FaceLibrary
@@ -12,11 +11,13 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
     private let makeAuthContext: () -> LAContext
     private let tracksProcess: (NSRunningApplication) -> Bool
 
-    init(defaults: UserDefaults = .standard, protectedBundleID: String = "com.brave.Browser", faceLibrary: FaceLibrary = FaceLibrary(),
+    init(defaults: UserDefaults = .standard, faceLibrary: FaceLibrary = FaceLibrary(),
          makeUnlockCapture: @escaping @MainActor () -> FrameCapture = { FaceCapture(purpose: .unlock) },
          makeAuthContext: @escaping () -> LAContext = { LAContext() },
          tracksProcess: @escaping (NSRunningApplication) -> Bool = { _ in true }) {
-        self.brave = protectedBundleID
+        self.selected = Set((defaults.stringArray(forKey: "protectedApplications") ?? []).filter(AppTarget.allowed))
+        self.paths = defaults.dictionary(forKey: "protectedAppPaths") as? [String: String] ?? [:]
+        self.requirements = defaults.dictionary(forKey: "protectedAppRequirements") as? [String: Data] ?? [:]
         self.makeUnlockCapture = makeUnlockCapture
         self.makeAuthContext = makeAuthContext
         self.faceLibrary = faceLibrary
@@ -35,19 +36,46 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
     private var status: NSStatusItem!
     private var timer: Timer?
     private var suspended = Set<String>()
-    private var resumeUnlock = false
+    private var resumeUnlock: String?
     private var wakeTask: Task<Void, Never>?
-    private var hideStarted: TimeInterval?
+    private var hiding = HideTracker()
+    @Published private(set) var hideFailures = Set<String>()
     private var holdCurtainUntil: TimeInterval = 0
     @Published private var note = ""
-    var statusMessage: String { note }
+    var statusMessage: String {
+        guard !hideFailures.isEmpty else { return note }
+        let names = hideFailures.sorted().map(appName).joined(separator: ", ")
+        return uiText("Không ẩn được \(names). Nội dung có thể hiển thị.", "Could not hide \(names). Content may be visible.")
+    }
     var loginStatus: SMAppService.Status { login.status }
     var protectionEnabled: Bool { protected }
-    private var protected: Bool {
-        (defaults.stringArray(forKey: "protectedApplications") ?? []).contains(brave)
-    }
+    @Published private(set) var selected: Set<String>
+    private var paths: [String: String]
+    private var requirements: [String: Data]
+    private var requested = [String: NSRunningApplication]()
+    private var granted = [String: NSRunningApplication]()
+    private var protected: Bool { !selected.isEmpty }
+    func isProtected(_ id: String) -> Bool { selected.contains(id) }
+    func isUnlocked(_ id: String) -> Bool { granted[id].map(hasGrant) == true }
     private var running: [NSRunningApplication] {
-        NSRunningApplication.runningApplications(withBundleIdentifier: brave).filter { !$0.isTerminated && tracksProcess($0) }
+        workspace.runningApplications.filter {
+            guard let id = $0.bundleIdentifier, selected.contains(id), !$0.isTerminated,
+                  $0.activationPolicy == .regular else { return false }
+            return tracksProcess($0)
+        }
+    }
+
+    func target(_ id: String) -> AppTarget {
+        let path = paths[id].map { URL(fileURLWithPath: $0) }
+        if let url = path ?? workspace.urlForApplication(withBundleIdentifier: id),
+           let app = AppTarget.inspect(url), app.id == id { return app }
+        let name = id == "com.brave.Browser" ? "Brave" : path?.deletingPathExtension().lastPathComponent ?? id
+        return AppTarget(id: id, name: name, url: nil)
+    }
+
+    private func appName(_ id: String) -> String {
+        if id == "com.brave.Browser" { return "Brave" }
+        return requested[id]?.localizedName ?? target(id).name
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -146,16 +174,6 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
 
     func applicationWillHide(_ notification: Notification) { settings?.hide() }
 
-    private func welcome() {
-        let alert = NSAlert()
-        alert.messageText = uiText("Brave Guard · Bản thử nghiệm", "Brave Guard · Preview")
-        alert.informativeText = uiText("Kiểm thử trên Mac đã ghi nhận tiêu đề tab và nội dung xuất hiện trước khi xác thực. Chỉ bật để thử với dữ liệu mẫu.", "Tests on this Mac have shown that tab titles and page content can appear before authentication. Enable only with test data.")
-        alert.addButton(withTitle: uiText("Để sau", "Later"))
-        alert.addButton(withTitle: uiText("Bật để thử", "Enable for testing"))
-        NSApp.activate(ignoringOtherApps: true)
-        setProtection(alert.runModal() == .alertSecondButtonReturn)
-    }
-
     private func updateIcon() {
         let symbol = protected ? "lock.shield.fill" : "shield.slash"
         status.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Brave Guard")
@@ -164,17 +182,32 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let granted = running.contains { access.permits(brave, pid: $0.processIdentifier) }
-        add(protected ? (granted ? uiText("Brave đã mở khóa", "Brave is unlocked") : uiText("Đang bảo vệ Brave", "Protecting Brave")) : uiText("Bảo vệ đang tắt", "Protection is off"), nil, to: menu)
-        if !note.isEmpty { add(note, nil, to: menu) }
+        let count = selected.count
+        add(protected ? uiText("Bảo vệ \(count) ứng dụng", "Protected apps · \(count)") :
+            uiText("Bảo vệ đang tắt", "Protection is off"), nil, to: menu)
+        if !statusMessage.isEmpty { add(statusMessage, nil, to: menu) }
         menu.addItem(.separator())
         add(uiText("Mở Brave Guard", "Open Brave Guard"), #selector(showSettings), to: menu)
         if protected {
-            add(uiText("Mở Brave…", "Open Brave…"), #selector(openBrave), to: menu)
-            add(uiText("Khóa Brave ngay", "Lock Brave now"), #selector(lockNow), to: menu)
+            add(uiText("Khóa tất cả", "Lock all"), #selector(lockNow), to: menu)
+            for app in selected.map(target).sorted(by: { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) {
+                let item = NSMenuItem(title: app.name, action: nil, keyEquivalent: "")
+                if let url = app.url {
+                    let image = workspace.icon(forFile: url.path)
+                    image.size = NSSize(width: 16, height: 16)
+                    item.image = image
+                }
+                let submenu = NSMenu()
+                submenu.autoenablesItems = false
+                add(uiText("Mở \(app.name)…", "Open \(app.name)…"), #selector(menuOpen(_:)), to: submenu)
+                submenu.items.last?.representedObject = app.id
+                add(uiText("Khóa ngay", "Lock now"), #selector(menuLock(_:)), to: submenu)
+                submenu.items.last?.representedObject = app.id
+                item.submenu = submenu
+                menu.addItem(item)
+            }
         }
         add(uiText("Quét khuôn mặt 2D…", "Scan a face…"), #selector(showFaceScan), to: menu)
-        add(protected ? uiText("Tắt bảo vệ…", "Turn off protection…") : uiText("Bật bảo vệ Brave", "Protect Brave"), #selector(toggleProtection), to: menu)
         menu.addItem(.separator())
         switch login.status {
         case .enabled: add(uiText("✓ Mở khi đăng nhập", "✓ Open at login"), #selector(toggleLogin), to: menu)
@@ -192,15 +225,45 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
 
     @objc private func showFaceScan() { openSettings(faces: true) }
 
-    @objc func toggleProtection() {
-        if protected { authenticate(.disable) } else { welcome() }
+    @objc private func menuOpen(_ item: NSMenuItem) {
+        if let id = item.representedObject as? String { openApplication(id) }
     }
 
-    private func setProtection(_ enabled: Bool) {
-        defaults.set(enabled ? [brave] : [], forKey: "protectedApplications")
-        note = ""
-        relock(closeSettings: false)
-        updateIcon()
+    @objc private func menuLock(_ item: NSMenuItem) {
+        if let id = item.representedObject as? String { lockApplication(id) }
+    }
+
+    func changeProtection(_ targets: [AppTarget], enabled: Bool) {
+        guard !targets.isEmpty else { return }
+        authenticate(.changeProtection(enabled)) { [weak self] in
+            guard let self else { return }
+            var updated = self.selected
+            var skipped = false
+            for target in targets {
+                let id = target.id
+                if enabled {
+                    guard let url = target.url, let app = AppTarget.inspect(url), app.id == id else {
+                        skipped = true
+                        continue
+                    }
+                    self.paths[id] = url.path
+                    self.requirements[id] = app.signingRequirement
+                    updated.insert(id)
+                } else {
+                    updated.remove(id)
+                    self.paths[id] = nil
+                    self.requirements[id] = nil
+                }
+                self.revoke(id)
+            }
+            self.defaults.set(self.paths, forKey: "protectedAppPaths")
+            self.defaults.set(self.requirements, forKey: "protectedAppRequirements")
+            self.defaults.set(updated.sorted(), forKey: "protectedApplications")
+            self.selected = updated
+            self.updateIcon()
+            self.enforce()
+            if skipped { self.report(uiText("Có ứng dụng không còn khả dụng.", "Some apps are no longer available.")) }
+        }
     }
 
     @objc func loginSettings() { SMAppService.openSystemSettingsLoginItems() }
@@ -232,11 +295,14 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
     private func relock(closeSettings: Bool = true) {
         wakeTask?.cancel()
         wakeTask = nil
-        resumeUnlock = false
+        resumeUnlock = nil
         unlockPrompt?.stop()
         unlockPrompt = nil
         if closeSettings { settings?.hide() }
+        requested.removeAll()
+        granted.removeAll()
         access.lockAll()
+        objectWillChange.send()
         context?.invalidate()
         context = nil
         enforce()
@@ -255,18 +321,21 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         default: return
         }
         // Wake, display and login events may arrive in separate bursts. Preserve
-        // only the request to open Brave, never the previous authentication.
-        let interrupted = resumeUnlock || unlockPrompt != nil
+        // only the interrupted scan's destination, never its authentication or queued requests.
+        var interrupted = resumeUnlock
+        if unlockPrompt != nil, case let .open(id)? = access.pending?.intent { interrupted = id }
         relock()
         resumeUnlock = interrupted
-        guard suspended.isEmpty, resumeUnlock else { return }
+        guard suspended.isEmpty, let id = resumeUnlock else { return }
         wakeTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400), clock: .suspending)
-            guard !Task.isCancelled, let self, self.suspended.isEmpty, self.resumeUnlock else { return }
-            self.resumeUnlock = false
+            guard !Task.isCancelled, let self, self.suspended.isEmpty else { return }
+            self.resumeUnlock = nil
             self.wakeTask = nil
-            self.openBrave()
+            self.drainQueue()
         }
+        // Reserve the first slot while the camera settles. New launches wait behind it.
+        openApplication(id)
     }
 
     @objc private func displaysChanged() {
@@ -280,27 +349,33 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
            app.processIdentifier != ProcessInfo.processInfo.processIdentifier, app.activationPolicy == .regular {
             settings?.hide()
         }
-        guard protected, app.bundleIdentifier == brave, tracksProcess(app) else { return }
+        guard let id = app.bundleIdentifier, isProtected(id), tracksProcess(app) else { return }
         if notification.name == NSWorkspace.didTerminateApplicationNotification {
-            relock()
+            if requested[id]?.isEqual(app) == true || granted[id]?.isEqual(app) == true || resumeUnlock == id {
+                lockApplication(id)
+            }
             return
         }
+        guard app.activationPolicy == .regular else { return }
+        // A delayed unhide from our own reveal can arrive after Lock all.
+        // Hide background windows without treating them as a new user request.
         let wantsOpen = notification.name == NSWorkspace.didActivateApplicationNotification ||
-            notification.name == NSWorkspace.didUnhideApplicationNotification
-        let denied = !access.permits(brave, pid: app.processIdentifier)
+            (notification.name == NSWorkspace.didUnhideApplicationNotification && app.isActive)
+        let denied = !hasGrant(for: app)
         if denied {
             // Hide and cover immediately, even if AppKit still reports the old hidden state.
-            coverTransition()
+            if !hiding.failures.contains(app.processIdentifier) { coverTransition() }
             _ = app.hide()
         }
         enforce()
-        let launchedForScan = faceUnlockEnabled && notification.name == NSWorkspace.didLaunchApplicationNotification
-        if (wantsOpen || launchedForScan) && denied { openBrave() }
+        let launchedForScan = notification.name == NSWorkspace.didLaunchApplicationNotification
+        if (wantsOpen || launchedForScan) && denied { requestOpen(id, instance: app) }
     }
 
     func hasGrant(for app: NSRunningApplication) -> Bool {
         guard let identifier = app.bundleIdentifier else { return false }
-        return access.permits(identifier, pid: app.processIdentifier)
+        return !app.isTerminated && granted[identifier]?.isEqual(app) == true &&
+            access.permits(identifier, pid: app.processIdentifier)
     }
 
     private func coverTransition() {
@@ -310,34 +385,72 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
 
     private func enforce() {
         let visible = protected ? running.filter { !hasGrant(for: $0) && !$0.isHidden } : []
-        if visible.isEmpty {
-            if !protected || ProcessInfo.processInfo.systemUptime >= holdCurtainUntil {
-                curtain.dismiss()
-            }
-            hideStarted = nil
+        let now = ProcessInfo.processInfo.systemUptime
+        hiding.update(visible: Set(visible.map(\.processIdentifier)), now: now)
+        let failed = Set(visible.filter { hiding.failures.contains($0.processIdentifier) }.compactMap(\.bundleIdentifier))
+        if failed != hideFailures {
+            hideFailures = failed
+            status.button?.toolTip = statusMessage.isEmpty ? "Brave Guard" : statusMessage
+        }
+        if hiding.needsCover {
+            curtain.show()
+        } else if !protected || now >= holdCurtainUntil {
+            curtain.dismiss()
+        }
+        for app in visible { _ = app.hide() }
+    }
+
+    func openApplication(_ id: String) {
+        guard isProtected(id) else { return }
+        if let app = granted[id], hasGrant(for: app) { reveal(app); return }
+        requestOpen(id, instance: running.first { $0.bundleIdentifier == id })
+    }
+
+    private func requestOpen(_ id: String, instance: NSRunningApplication?) {
+        guard suspended.isEmpty else {
+            if faceUnlockEnabled && resumeUnlock == nil { resumeUnlock = id }
             return
         }
-        coverTransition()
-        let now = ProcessInfo.processInfo.systemUptime
-        if hideStarted == nil { hideStarted = now }
-        for app in visible { _ = app.hide() }
-        if let start = hideStarted, now - start > 1 {
-            report(uiText("Brave chưa ẩn được. Chọn Mở Brave để xác thực.", "Could not hide Brave. Choose Open Brave to authenticate."))
+        guard access.enqueue(id) else { return }
+        requested[id] = instance
+        drainQueue()
+    }
+
+    private func drainQueue() {
+        guard suspended.isEmpty, wakeTask == nil else { return }
+        while let id = access.nextOpen() {
+            guard isProtected(id), requested[id]?.isTerminated != true else {
+                requested[id] = nil
+                continue
+            }
+            settings?.hide()
+            authenticate(.open(id))
+            return
         }
     }
 
-    @objc func openBrave() {
-        guard protected else { return }
-        guard suspended.isEmpty else {
-            if faceUnlockEnabled { resumeUnlock = true }
-            return
+    func lockApplication(_ id: String) {
+        revoke(id)
+        enforce()
+        drainQueue()
+    }
+
+    private func revoke(_ id: String) {
+        if resumeUnlock == id {
+            wakeTask?.cancel()
+            wakeTask = nil
+            resumeUnlock = nil
         }
-        guard wakeTask == nil else { return }
-        if let app = running.first(where: { access.permits(brave, pid: $0.processIdentifier) }) {
-            reveal(app)
-        } else {
-            authenticate(.open(brave))
+        if access.pending?.intent == .open(id) {
+            unlockPrompt?.stop()
+            unlockPrompt = nil
+            context?.invalidate()
+            context = nil
         }
+        requested[id] = nil
+        granted[id] = nil
+        access.lock(id)
+        objectWillChange.send()
     }
 
     func checkFaceAccess() {
@@ -378,8 +491,7 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
 
     private func authenticate(_ intent: Intent, onApproval: (() -> Void)? = nil) {
         guard suspended.isEmpty, let request = access.begin(intent) else { return }
-        if case .open = intent, faceUnlockEnabled {
-            settings?.hide()
+        if case let .open(id) = intent, faceUnlockEnabled {
             let profiles: [RegisteredFace]
             let unavailable: String?
             do {
@@ -398,7 +510,7 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
                 profiles = []
                 unavailable = uiText("Không thể đọc mẫu tự động. Trong Cài đặt của Brave Guard, chọn “Kiểm tra quyền đọc mẫu”.", "Could not read face profiles. Choose “Check profile access” in Brave Guard settings.")
             }
-            let prompt = FaceUnlockPrompt(registered: profiles, defaults: defaults, capture: makeUnlockCapture(),
+            let prompt = FaceUnlockPrompt(appName: appName(id), registered: profiles, defaults: defaults, capture: makeUnlockCapture(),
                                           makeAuthContext: makeAuthContext) { [weak self] result in
                 guard let self, self.access.pending == request else { return }
                 self.unlockPrompt = nil
@@ -426,14 +538,16 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         context = auth
         let reason: String
         switch request.intent {
-        case .open: reason = uiText("Mở cửa sổ Brave trên máy Mac này.", "Open Brave windows on this Mac.")
-        case .disable: reason = uiText("Tắt bảo vệ cửa sổ Brave.", "Turn off Brave window protection.")
+        case let .open(id): reason = uiText("Mở khóa \(appName(id)).", "Unlock \(appName(id)).")
+        case let .changeProtection(enabled):
+            reason = enabled ? uiText("Bật bảo vệ ứng dụng đã chọn.", "Protect the selected apps.") :
+                uiText("Tắt bảo vệ ứng dụng đã chọn.", "Stop protecting the selected apps.")
         case .disableLogin: reason = uiText("Tắt tự động mở Brave Guard khi đăng nhập.", "Stop opening Brave Guard at login.")
-        case .quit: reason = uiText("Thoát Brave Guard và dừng bảo vệ.", "Quit Brave Guard and stop protecting Brave.")
+        case .quit: reason = uiText("Thoát Brave Guard và dừng bảo vệ.", "Quit Brave Guard and stop protecting apps.")
         case .openSettings: reason = uiText("Mở giao diện quản lý Brave Guard.", "Open Brave Guard settings.")
-        case .manageFaces: reason = uiText("Thay đổi danh sách khuôn mặt được phép mở Brave.", "Change which faces can unlock Brave.")
+        case .manageFaces: reason = uiText("Thay đổi danh sách khuôn mặt được phép mở ứng dụng.", "Change which faces can unlock protected apps.")
         case let .setFaceUnlock(enabled):
-            reason = enabled ? uiText("Cho phép tất cả mẫu khuôn mặt đã đăng ký mở Brave bằng camera 2D.", "Allow all registered faces to unlock Brave using the 2D camera.") : uiText("Tắt mở khóa Brave bằng khuôn mặt.", "Turn off face unlock for Brave.")
+            reason = enabled ? uiText("Cho phép tất cả mẫu khuôn mặt đã đăng ký mở ứng dụng được bảo vệ bằng camera 2D.", "Allow all registered faces to unlock protected apps using the 2D camera.") : uiText("Tắt mở khóa bằng khuôn mặt.", "Turn off face unlock for protected apps.")
         }
         NSApp.activate(ignoringOtherApps: true)
         let prompt = explanation.isEmpty ? reason : explanation + " " + reason
@@ -448,20 +562,34 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
 
     private func complete(_ request: AccessRequest, success: Bool, error: String? = nil, onApproval: (() -> Void)? = nil) {
         guard access.pending == request else { return }
-        let apps = running
-        guard access.finish(request, success: success, pids: Set(apps.map(\.processIdentifier))) else {
+        defer { drainQueue() }
+        var instance: NSRunningApplication?
+        if case let .open(id) = request.intent {
+            instance = requested.removeValue(forKey: id)
+            guard selected.contains(id), instance?.isTerminated != true else {
+                access.lock(id)
+                return
+            }
+        }
+        let pids: Set<pid_t> = instance.map { [$0.processIdentifier] } ?? []
+        guard access.finish(request, success: success, pids: pids) else {
             report(error ?? uiText("Đã hủy xác thực.", "Authentication cancelled."))
             enforce()
             return
         }
         note = ""
         switch request.intent {
-        case .open:
+        case let .open(id):
             defaults.removeObject(forKey: "pinFailures")
             defaults.removeObject(forKey: "pinNextTry")
-            enforce()
-            if let app = apps.first { reveal(app) } else { launch(request) }
-        case .disable: setProtection(false)
+            if let app = instance {
+                guard matchesTarget(app, id: id) else { rejectLaunch(id); return }
+                granted[id] = app
+                objectWillChange.send()
+                enforce()
+                reveal(app)
+            } else { launch(request, id: id) }
+        case .changeProtection: onApproval?()
         case .disableLogin: changeLogin(enabled: false)
         case .quit:
             approvedQuit = true
@@ -473,23 +601,36 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         }
     }
 
-    private func launch(_ request: AccessRequest) {
-        guard let url = workspace.urlForApplication(withBundleIdentifier: brave) else {
-            relock()
-            report(uiText("Chưa tìm thấy Brave Stable trên máy.", "Brave Stable was not found on this Mac."))
-            return
-        }
+    private func matchesTarget(_ app: NSRunningApplication, id: String) -> Bool {
+        guard app.bundleIdentifier == id, !app.isTerminated, tracksProcess(app) else { return false }
+        guard let path = paths[id] else { return true } // Legacy Brave selection.
+        guard let url = app.bundleURL, let candidate = AppTarget.inspect(url),
+              candidate.id == id, candidate.url?.path == path else { return false }
+        return candidate.matches(requirements[id])
+    }
+
+    private func rejectLaunch(_ id: String) {
+        revoke(id)
+        report(uiText("Không xác minh được \(id). Hãy chọn lại ứng dụng.", "Could not verify \(id). Select the app again."))
+        enforce()
+    }
+
+    private func launch(_ request: AccessRequest, id: String) {
+        let target = target(id)
+        guard let url = target.url, target.matches(requirements[id]) else { rejectLaunch(id); return }
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
-        workspace.openApplication(at: url, configuration: config) { app, error in
+        workspace.openApplication(at: url, configuration: config) { app, _ in
             DispatchQueue.main.async {
                 guard self.access.launching == request else { return }
-                guard let app, !app.isTerminated, app.bundleIdentifier == self.brave,
-                      self.access.bindLaunch(request, app: self.brave, pid: app.processIdentifier) else {
-                    self.relock()
-                    self.report(error?.localizedDescription ?? uiText("Không thể mở Brave.", "Could not open Brave."))
+                defer { self.drainQueue() }
+                guard let app, self.matchesTarget(app, id: id),
+                      self.access.bindLaunch(request, app: id, pid: app.processIdentifier) else {
+                    self.rejectLaunch(id)
                     return
                 }
+                self.granted[id] = app
+                self.objectWillChange.send()
                 self.enforce()
                 self.reveal(app)
             }
@@ -497,8 +638,8 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
     }
 
     private func reveal(_ app: NSRunningApplication) {
-        guard access.permits(brave, pid: app.processIdentifier) else { return }
-        _ = app.unhide()
+        guard hasGrant(for: app) else { return }
+        if app.isHidden { _ = app.unhide() }
         _ = app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
     }
 

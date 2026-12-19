@@ -42,9 +42,12 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
     private let window: NSWindow
     private var completion: ((UnlockScanResult) -> Void)?
 
-    init(registered: [RegisteredFace], defaults: UserDefaults, capture: FrameCapture,
+    let appName: String
+
+    init(appName: String = "Brave", registered: [RegisteredFace], defaults: UserDefaults, capture: FrameCapture,
          makeAuthContext: @escaping () -> LAContext, completion: @escaping (UnlockScanResult) -> Void) {
         let eligible = registered.filter { $0.profile.pin?.isCurrent == true }
+        self.appName = appName
         self.registered = eligible
         self.defaults = defaults
         self.pinFaces = eligible.map(\.face)
@@ -55,7 +58,7 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.scanHeight),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init()
-        window.title = uiText("Mở khóa Brave", "Unlock Brave")
+        window.title = uiText("Mở khóa \(appName)", "Unlock \(appName)")
         window.isReleasedWhenClosed = false
         window.level = .modalPanel
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
@@ -130,7 +133,7 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
         let attempt = UUID()
         touchAttempt = attempt
         auth.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
-                            localizedReason: uiText("Chạm Touch ID để mở Brave.", "Use Touch ID to unlock Brave.")) { [weak self] ok, _ in
+                            localizedReason: uiText("Chạm Touch ID để mở \(appName).", "Use Touch ID to unlock \(appName).")) { [weak self] ok, _ in
             DispatchQueue.main.async {
                 guard let self, self.touchAttempt == attempt, self.completion != nil else { return }
                 self.touchContext = nil
@@ -384,7 +387,7 @@ private struct UnlockView: View {
 
     private var unavailable: some View {
         VStack(spacing: 12) {
-            Label(uiText("Brave đang khóa", "Brave is locked"), systemImage: "lock.fill")
+            Label(uiText("\(prompt.appName) đang khóa", "\(prompt.appName) is locked"), systemImage: "lock.fill")
                 .font(.title2.weight(.semibold))
             Text(prompt.message).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }

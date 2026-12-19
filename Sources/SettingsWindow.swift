@@ -51,11 +51,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) { hide() }
 }
 
-private enum SettingsPage { case faces, settings }
+private enum SettingsPage { case apps, faces, settings }
 
 @MainActor
 private final class SettingsNavigation: ObservableObject {
-    @Published var page = SettingsPage.faces
+    @Published var page = SettingsPage.apps
     @Published var scanning = false
     @Published var pinFace: SavedFace?
 }
@@ -74,6 +74,7 @@ private struct SettingsView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Label("Brave Guard", systemImage: "lock.shield.fill").font(.headline)
                     .foregroundStyle(Color.accentColor).padding(.vertical, 18)
+                nav(uiText("Ứng dụng", "Applications"), "square.grid.2x2", .apps)
                 nav(uiText("Khuôn mặt", "Faces"), "person.crop.square", .faces)
                 nav(uiText("Cài đặt", "Settings"), "slider.horizontal.3", .settings)
                 Spacer()
@@ -90,7 +91,11 @@ private struct SettingsView: View {
             .padding(16).frame(width: 170).background(Color.primary.opacity(0.04))
             Divider()
             Group {
-                if navigation.page == .faces { facesPage } else { settingsPage }
+                switch navigation.page {
+                case .apps: ApplicationsView(owner: owner)
+                case .faces: facesPage
+                case .settings: settingsPage
+                }
             }.padding(28).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(minWidth: 700, minHeight: 470).background(paper)
@@ -210,24 +215,14 @@ private struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 Divider()
-                Toggle(uiText("Bảo vệ cửa sổ Brave", "Protect Brave windows"), isOn: Binding(get: { owner.protectionEnabled },
-                                                             set: { _ in owner.toggleProtection() }))
+                Toggle(uiText("Quét khuôn mặt khi mở ứng dụng được bảo vệ", "Scan my face when a protected app opens"),
+                       isOn: Binding(get: { owner.faceUnlockEnabled }, set: owner.setFaceUnlock))
                     .toggleStyle(.switch)
-                Text(uiText("Bản thử nghiệm có thể để lộ tiêu đề tab hoặc nội dung trước khi ẩn cửa sổ.", "In this preview, a tab title or page content may appear before the window is hidden."))
+                Text(uiText("Mọi hồ sơ có PIN đều có thể mở các ứng dụng đã chọn. Bạn có thể chạm Touch ID ngay khi quét hoặc nhập PIN sau khi quét thất bại. Camera 2D có thể nhận nhầm người hoặc ảnh chụp.",
+                            "All profiles with a PIN can unlock any selected app. Use Touch ID while scanning or enter a PIN after a failed scan. The 2D camera may accept a photo or another person."))
                     .font(.callout).foregroundStyle(.secondary)
-                if owner.protectionEnabled {
-                    Toggle(uiText("Tự quét khuôn mặt khi mở Brave", "Scan my face when Brave opens"), isOn: Binding(get: { owner.faceUnlockEnabled },
-                                                                           set: owner.setFaceUnlock))
-                        .toggleStyle(.switch)
-                    Text(uiText("Khi mở Brave, bạn có thể nhìn vào camera hoặc chạm Touch ID ngay. Camera 2D có thể nhận nhầm người hoặc ảnh chụp. Nếu quét thất bại hoặc hết 10 giây, bạn có thể dùng PIN của hồ sơ hoặc xác thực Mac.", "Look at the camera or use Touch ID when Brave opens. The 2D camera may accept another person or a photo. If the scan fails or times out after 10 seconds, use your profile PIN or Mac authentication."))
-                        .font(.callout).foregroundStyle(.secondary)
-                    if owner.faceUnlockEnabled {
-                        Button(uiText("Kiểm tra quyền đọc mẫu…", "Check profile access…"), action: owner.checkFaceAccess)
-                    }
-                    HStack {
-                        Button(uiText("Mở Brave…", "Open Brave…"), action: owner.openBrave)
-                        Button(uiText("Khóa Brave ngay", "Lock Brave now"), action: owner.lockNow)
-                    }
+                if owner.faceUnlockEnabled {
+                    Button(uiText("Kiểm tra quyền đọc mẫu…", "Check profile access…"), action: owner.checkFaceAccess)
                 }
                 Divider()
                 if owner.loginStatus == .requiresApproval {

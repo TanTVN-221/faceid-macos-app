@@ -6,13 +6,13 @@
 <key>CFBundleName</key><string>Brave Guard</string>
 <key>CFBundleDisplayName</key><string>Brave Guard</string>
 <key>CFBundleExecutable</key><string>BraveGuard</string>
-<key>CFBundleVersion</key><string>28</string>
-<key>CFBundleShortVersionString</key><string>0.7.1</string>
+<key>CFBundleVersion</key><string>29</string>
+<key>CFBundleShortVersionString</key><string>0.8.0</string>
 <key>CFBundleIconFile</key><string>BraveGuard.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 
 <key>LSMultipleInstancesProhibited</key><true/>
-<key>NSCameraUsageDescription</key><string>Quét khuôn mặt trên Mac khi đăng ký mẫu hoặc khi bạn bật tự quét để mở Brave.</string>
+<key>NSCameraUsageDescription</key><string>Quét khuôn mặt trên Mac khi đăng ký mẫu hoặc khi bạn bật tự quét để mở ứng dụng được bảo vệ.</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
