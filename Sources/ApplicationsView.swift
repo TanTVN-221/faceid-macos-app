@@ -2,6 +2,19 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension AutoLock {
+    var title: String {
+        switch self {
+        case .off: return uiText("Tắt", "Off")
+        case .immediately: return uiText("Ngay", "Immediately")
+        case .seconds30: return uiText("30 giây", "30 seconds")
+        case .minute: return uiText("1 phút", "1 minute")
+        case .minutes5: return uiText("5 phút", "5 minutes")
+        case .minutes15: return uiText("15 phút", "15 minutes")
+        }
+    }
+}
+
 struct ApplicationsView: View {
     @ObservedObject var owner: GuardApp
     @State private var catalog = [AppTarget]()
@@ -31,8 +44,8 @@ struct ApplicationsView: View {
                     Label(uiText("Thêm…", "Add…"), systemImage: "plus")
                 }.buttonStyle(.borderedProminent)
             }
-            Text(uiText("Chọn ứng dụng để ẩn cửa sổ cho đến khi mở khóa. Nội dung có thể lóe lên trước khi ẩn.",
-                        "Select apps to hide their windows until you unlock them. Content may appear briefly before hiding."))
+            Text(uiText("Dùng nút đồng hồ để tự khóa khi chuyển sang ứng dụng khác. Nội dung có thể lóe lên trước khi cửa sổ bị ẩn.",
+                        "Use the timer to lock an app when you switch away. Content may appear briefly before its windows are hidden."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
                 HStack(spacing: 6) {
@@ -119,6 +132,27 @@ private struct ApplicationRow: View {
             }.help(app.url?.path ?? app.id)
             Spacer(minLength: 0)
             if selected && app.url != nil {
+                let policy = owner.autoLock(for: app.id)
+                let title = uiText("Tự khóa khi chuyển ứng dụng", "Auto-lock after switching apps")
+                Menu {
+                    Text(title)
+                    ForEach(AutoLock.allCases, id: \.self) { option in
+                        Button {
+                            owner.setAutoLock(option, for: app.id)
+                        } label: {
+                            if policy == option { Label(option.title, systemImage: "checkmark") }
+                            else { Text(option.title) }
+                        }
+                    }
+                } label: {
+                    Label(policy.title, systemImage: "timer")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .accessibilityLabel("\(app.name) · \(title)")
+                .accessibilityValue(policy.title)
+                .help(uiText("Tự khóa khi chuyển ứng dụng. Quay lại trước hạn để hủy đếm giờ.",
+                             "Auto-lock after switching apps. Return before the timer ends to cancel it."))
                 Button(unlocked ? uiText("Khóa lại", "Lock now") : uiText("Mở…", "Open…")) {
                     if unlocked { owner.lockApplication(app.id) }
                     else { owner.openApplication(app.id) }

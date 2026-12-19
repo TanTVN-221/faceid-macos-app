@@ -1,24 +1,22 @@
 # Brave Guard for macOS
 
-**[Download BraveGuard.dmg](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.8.0/BraveGuard.dmg) · [v0.8.0 pre-release](https://github.com/TanTVN-221/faceid-macos-app/releases/tag/v0.8.0) · By Nhật Tân**
+**[Download BraveGuard.dmg](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.8.1/BraveGuard.dmg) · [v0.8.1 pre-release](https://github.com/TanTVN-221/faceid-macos-app/releases/tag/v0.8.1) · By Nhật Tân**
 
 Brave Guard hides the windows of Mac apps you choose. Unlock an app with Touch ID or your Mac password. If you enable the camera, you can also use your face or enter a four-digit profile PIN after a failed scan.
 
-![Applications in Brave Guard 0.8.0 with three protected apps and two unselected apps.](docs/images/applications.png)
+![Brave Guard 0.8.1 with a one-minute delay for Brave Browser, immediate locking for Mail and auto-lock off for Notes.](docs/images/applications.png)
 
 > **Try each app with non-sensitive content first.** macOS may display a window before Brave Guard can hide it. An earlier test recorded two readable frames in Brave. Some apps may refuse to hide. Brave Guard can’t prevent a process from running, hide notifications, encrypt files or protect your apps when Guard is closed. Its 2D webcam check lacks the depth and infrared checks of [Apple Face ID](https://support.apple.com/en-us/102381). A photo, video or another person could fool it.
 
-## What’s new in v0.8.0
+## What’s new in v0.8.1
 
-- **Choose your apps.** Search in **Applications** or use **Add…** to select one or more apps. Brave is optional. Existing Brave protection settings carry over. Other apps start with protection off.
-- **Unlock separately.** If you open two locked apps, the second waits. Approving the first unlocks only that app. Canceling leaves it locked and moves to the next request.
-- **Lock one or all.** Use the shield menu to lock a single app or choose **Lock all**. Screen lock and sleep revoke all access.
+You can now choose how soon **each app locks when you switch away**. For example, Mail can lock immediately while Brave stays unlocked for a minute. Existing apps keep their previous behavior until you choose a timer.
 
 ## 1. Install Brave Guard
 
-The [v0.8.0 installer](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.8.0/BraveGuard.dmg) is for **Apple silicon Macs running macOS 13 or later**. To check your Mac, choose **Apple menu → About This Mac** and look for an Apple M-series chip. You can also [build from source](#build-from-source).
+The [v0.8.1 installer](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.8.1/BraveGuard.dmg) is for **Apple silicon Macs running macOS 13 or later**. You can also [build from source](#build-from-source).
 
-This pre-release uses an ad-hoc signature. macOS may prevent it from opening. You can compare the installer’s SHA-256 checksum with the value on the [release page](https://github.com/TanTVN-221/faceid-macos-app/releases/tag/v0.8.0).
+This pre-release uses an ad-hoc signature. macOS may prevent it from opening. The [release page](https://github.com/TanTVN-221/faceid-macos-app/releases/tag/v0.8.1) includes the SHA-256 checksum.
 
 1. Open `BraveGuard.dmg` and drag **Brave Guard** into **Applications**. If you’re updating, choose **Quit Brave Guard…** from the shield menu first, then choose **Replace** when Finder asks.
 2. Open **Brave Guard** from Applications. Use Touch ID or your Mac login password to open its settings. macOS asks again each time you reopen the settings window.
@@ -34,13 +32,25 @@ Closing the settings window leaves Brave Guard running. To get back to it, click
 
 Brave Guard supports ordinary Mac apps with windows. It skips background helpers, menu-bar-only apps, Brave Guard itself and certain system apps such as Finder and System Settings. If you see **Could not hide windows**, the content may still be visible. Close that app manually.
 
+### Set an auto-lock timer
+
+Click the **timer** beside a protected app. Select a setting and confirm with Touch ID or your Mac password. Saving a change locks that app immediately. Other apps keep their own settings.
+
+| Setting | What happens when you switch to another app |
+| --- | --- |
+| **Off** (default) | The app stays unlocked until you lock it, quit it, lock the screen or put the Mac to sleep. |
+| **Immediately** | Brave Guard hides the app and requires authentication when you return. |
+| **30 seconds**, **1 minute**, **5 minutes** or **15 minutes** | The app stays accessible during the delay. Returning early cancels the timer. Switching away again starts a fresh delay. |
+
+The timer starts when another app takes the foreground. It does not count idle time while you’re still in the same app. Opening Brave Guard settings counts as a switch. Moving between other apps won’t extend a running timer. Turning off protection for an app removes its timer.
+
 ## 3. Optional face unlock and required profile PIN
 
 Skip this section if you prefer Touch ID or your Mac password. **Every enrolled profile with a current PIN can unlock every selected app** when face unlock is on.
 
 Open **Faces**. The bottom of the sidebar shows the author and installed version. Select **Add face** and enter a profile name. If you already have a profile, choose **Update angles** beside its name. Updating keeps your PIN and original front-facing reference.
 
-![Faces in light mode showing Update angles, Compare and version 0.8.0.](docs/images/faces.png)
+![Faces in light mode showing Update angles, Compare and version 0.8.1.](docs/images/faces.png)
 
 Choose a scan mode and click **Start scan**. Allow camera access if macOS asks.
 
@@ -72,7 +82,7 @@ Unlock and **Compare** use SFace for profiles with a front-facing SFace sample. 
 2. Click the menu bar **shield**, choose a protected app, then choose **Open…** under its name. When starting a closed app from this menu, Brave Guard asks for approval before launching it.
 3. Look at the camera. If **Use Touch ID** appears, you can rest an enrolled finger on the Touch ID sensor **while the camera is scanning**. The first successful method unlocks that app.
 
-Switching to another app leaves the first one unlocked. Quitting a protected app ends its unlock session. To lock it without quitting, choose its name in the shield menu and click **Lock now**. **Lock all** also cancels any waiting requests.
+Quitting a protected app ends its unlock session. Screen lock and sleep lock all apps immediately, even during a delay. To lock it without quitting, choose its name in the shield menu and click **Lock now**. **Lock all** also cancels any waiting requests.
 
 ### If the face scan fails
 
@@ -113,7 +123,7 @@ To build it, install Apple’s command line tools with `xcode-select --install` 
 make dmg
 ```
 
-Open the resulting `build/BraveGuard.dmg` and follow the installation steps above. Run `make test` for automated checks. In a logged-in desktop session, `make test-multi` opens three temporary test apps and checks independent locking, authentication order, cancellation and wake behavior with simulated authentication. The display may briefly go black during these tests.
+Open the resulting `build/BraveGuard.dmg` and follow the installation steps above. Run `make test` for automated checks. In a logged-in desktop session, `make test-multi` opens three temporary test apps and checks independent locking, foreground changes, a real 30-second delay, authentication order, cancellation and wake behavior with simulated authentication. The display may briefly go black during these tests.
 
 To try the nine-angle scan and a fresh camera comparison without saving a profile, run `make test-webcam` and follow the prompts in the test window.
 

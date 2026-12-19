@@ -88,6 +88,20 @@ private struct Failure: Error { let step: String }
         try await wait("prompt A") { auth.reply != nil && auth.reason.contains(a.name) && first.isHidden }
         let second = try await launch(b)
         let other = try await launch(c)
+        func activateFixture(_ instance: NSRunningApplication) async throws {
+            // Ask Launch Services to reopen the existing app as the Dock would.
+            guard let url = instance.bundleURL, targets.contains(where: { $0.url == url.resolvingSymlinksInPath() })
+            else { throw Failure(step:"missing fixture URL") }
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            config.createsNewApplicationInstance = false
+            let result = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+            guard result.isEqual(instance) else {
+                if result.bundleURL == url { _ = result.terminate() }
+                throw Failure(step:"unexpected second fixture instance")
+            }
+            try await wait("fixture foreground") { instance.isActive }
+        }
         try await wait("hide only A and B") { first.isHidden && second.isHidden && !other.isHidden }
         guardApp.openApplication(b.id)
         guardApp.openApplication(b.id)
@@ -99,6 +113,61 @@ private struct Failure: Error { let step: String }
         }
         auth.answer(true)
         try await wait("both open") { !first.isHidden && !second.isHidden && auth.reply == nil }
+        guard guardApp.autoLock(for: a.id) == .off && guardApp.autoLock(for: b.id) == .off else {
+            throw Failure(step:"existing installs must keep session behavior")
+        }
+        guardApp.setAutoLock(.immediately, for: a.id)
+        guard auth.reply != nil, auth.reason.contains(a.name) else { throw Failure(step:"missing policy authorization") }
+        auth.answer(false)
+        try await Task.sleep(for:.milliseconds(200))
+        guard guardApp.autoLock(for: a.id) == .off && guardApp.hasGrant(for:first) else {
+            throw Failure(step:"denied rule changed state")
+        }
+        guardApp.setAutoLock(.immediately, for: a.id)
+        auth.answer(true)
+        try await wait("changing rule locks A only") {
+            guardApp.autoLock(for: a.id) == .immediately && first.isHidden && guardApp.hasGrant(for:second)
+        }
+        guardApp.openApplication(a.id)
+        auth.answer(true)
+        try await wait("A active") { first.isActive && guardApp.hasGrant(for:first) }
+        try await activateFixture(other)
+        try await wait("switch to unprotected C locks A only") {
+            other.isActive && first.isHidden && !guardApp.hasGrant(for:first) && guardApp.hasGrant(for:second)
+        }
+        guardApp.openApplication(a.id)
+        auth.answer(true)
+        try await wait("A reopened") { first.isActive && guardApp.hasGrant(for:first) }
+        try await activateFixture(second)
+        try await wait("switch to protected B locks A only") {
+            second.isActive && first.isHidden && !guardApp.hasGrant(for:first) && guardApp.hasGrant(for:second)
+        }
+        guardApp.setAutoLock(.seconds30, for: b.id)
+        auth.answer(true)
+        try await wait("B policy saved") { guardApp.autoLock(for:b.id) == .seconds30 && second.isHidden }
+        let restored = GuardApp(defaults:prefs, tracksProcess: { _ in false })
+        guard restored.autoLock(for:a.id) == .immediately && restored.autoLock(for:b.id) == .seconds30
+        else { throw Failure(step:"rules did not survive restart") }
+        guardApp.openApplication(b.id)
+        auth.answer(true)
+        try await wait("B active") { second.isActive && guardApp.hasGrant(for:second) }
+        try await activateFixture(other)
+        try await Task.sleep(for:.milliseconds(500))
+        guard guardApp.hasGrant(for:second) else { throw Failure(step:"B locked too soon") }
+        try await activateFixture(second)
+        try await wait("return during grace") { second.isActive && auth.reply == nil && guardApp.hasGrant(for:second) }
+        try await activateFixture(other)
+        let left = ProcessInfo.processInfo.systemUptime
+        try await Task.sleep(for:.seconds(28))
+        guard guardApp.hasGrant(for:second) else { throw Failure(step:"30-second grace shortened") }
+        try await wait("B expires in background") { second.isHidden && !guardApp.hasGrant(for:second) && auth.reply == nil }
+        print("PASS · real app switch, immediate lock, early return, delayed lock after", ProcessInfo.processInfo.systemUptime - left, "seconds")
+        guardApp.setAutoLock(.off, for:b.id)
+        auth.answer(true)
+        try await wait("B policy removed") { guardApp.autoLock(for:b.id) == .off }
+        guardApp.openApplication(b.id)
+        auth.answer(true)
+        try await wait("B reopened") { second.isActive && guardApp.hasGrant(for:second) }
         guardApp.lockApplication(a.id)
         try await wait("lock A only") { first.isHidden && !second.isHidden && !other.isHidden && guardApp.hasGrant(for:second) }
         guardApp.openApplication(a.id)
@@ -122,6 +191,9 @@ private struct Failure: Error { let step: String }
         center.post(name:NSWorkspace.didWakeNotification,object:nil)
         try await Task.sleep(for:.milliseconds(700))
         guard second.isHidden, !guardApp.hasGrant(for:second), auth.reply == nil else { throw Failure(step:"sleep left stale prompts") }
+        guardApp.setAutoLock(.minutes5, for: b.id)
+        auth.answer(true)
+        try await wait("save B before removal") { guardApp.autoLock(for: b.id) == .minutes5 }
         guardApp.changeProtection([b],enabled:false)
         auth.answer(true)
         try await wait("disable B") { !guardApp.isProtected(b.id) }
@@ -158,6 +230,8 @@ private struct Failure: Error { let step: String }
         guardApp.changeProtection([b], enabled: true)
         auth.answer(true)
         try await wait("B protected again") { guardApp.isProtected(b.id) }
+        guard guardApp.autoLock(for:b.id) == .off && guardApp.autoLock(for:a.id) == .immediately
+        else { throw Failure(step:"removing protection should reset only B's timer") }
         // Empty isolated face library. Verify that even fallback requests
         // remain bound to the correct app name without accessing the camera.
         prefs.set(true, forKey:"faceUnlockEnabled")

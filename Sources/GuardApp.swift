@@ -15,7 +15,12 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
          makeUnlockCapture: @escaping @MainActor () -> FrameCapture = { FaceCapture(purpose: .unlock) },
          makeAuthContext: @escaping () -> LAContext = { LAContext() },
          tracksProcess: @escaping (NSRunningApplication) -> Bool = { _ in true }) {
-        self.selected = Set((defaults.stringArray(forKey: "protectedApplications") ?? []).filter(AppTarget.allowed))
+        let selection = Set((defaults.stringArray(forKey: "protectedApplications") ?? []).filter(AppTarget.allowed))
+        self.selected = selection
+        let saved = defaults.dictionary(forKey: "autoLockSeconds") ?? [:]
+        self.autoLocks = saved.filter { selection.contains($0.key) }.compactMapValues { value in
+            (value as? Int).flatMap(AutoLock.init(rawValue:))
+        }
         self.paths = defaults.dictionary(forKey: "protectedAppPaths") as? [String: String] ?? [:]
         self.requirements = defaults.dictionary(forKey: "protectedAppRequirements") as? [String: Data] ?? [:]
         self.makeUnlockCapture = makeUnlockCapture
@@ -50,12 +55,14 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
     var loginStatus: SMAppService.Status { login.status }
     var protectionEnabled: Bool { protected }
     @Published private(set) var selected: Set<String>
+    @Published private var autoLocks: [String: AutoLock]
     private var paths: [String: String]
     private var requirements: [String: Data]
     private var requested = [String: NSRunningApplication]()
     private var granted = [String: NSRunningApplication]()
     private var protected: Bool { !selected.isEmpty }
     func isProtected(_ id: String) -> Bool { selected.contains(id) }
+    func autoLock(for id: String) -> AutoLock { autoLocks[id] ?? .off }
     func isUnlocked(_ id: String) -> Bool { granted[id].map(hasGrant) == true }
     private var running: [NSRunningApplication] {
         workspace.runningApplications.filter {
@@ -167,6 +174,8 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         settings?.hide()
         authenticate(.openSettings) { [weak self] in
             guard let self else { return }
+            // Opening settings counts as leaving the app. A transient Guard prompt does not.
+            self.switched(to: ProcessInfo.processInfo.processIdentifier)
             self.settings = SettingsWindow(owner: self, library: self.faceLibrary)
             self.settings?.show(faces: faces)
         }
@@ -233,6 +242,15 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         if let id = item.representedObject as? String { lockApplication(id) }
     }
 
+    func setAutoLock(_ policy: AutoLock, for id: String) {
+        guard isProtected(id), autoLock(for: id) != policy else { return }
+        authenticate(.setAutoLock(id, policy))
+    }
+
+    private func saveAutoLocks() {
+        defaults.set(autoLocks.mapValues(\.rawValue), forKey: "autoLockSeconds")
+    }
+
     func changeProtection(_ targets: [AppTarget], enabled: Bool) {
         guard !targets.isEmpty else { return }
         authenticate(.changeProtection(enabled)) { [weak self] in
@@ -251,6 +269,7 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
                     updated.insert(id)
                 } else {
                     updated.remove(id)
+                    self.autoLocks[id] = nil
                     self.paths[id] = nil
                     self.requirements[id] = nil
                 }
@@ -259,6 +278,7 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
             self.defaults.set(self.paths, forKey: "protectedAppPaths")
             self.defaults.set(self.requirements, forKey: "protectedAppRequirements")
             self.defaults.set(updated.sorted(), forKey: "protectedApplications")
+            self.saveAutoLocks()
             self.selected = updated
             self.updateIcon()
             self.enforce()
@@ -348,6 +368,8 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         if notification.name == NSWorkspace.didActivateApplicationNotification,
            app.processIdentifier != ProcessInfo.processInfo.processIdentifier, app.activationPolicy == .regular {
             settings?.hide()
+            // Include switches to unprotected apps such as Finder.
+            if tracksProcess(app) { switched(to: app.processIdentifier) }
         }
         guard let id = app.bundleIdentifier, isProtected(id), tracksProcess(app) else { return }
         if notification.name == NSWorkspace.didTerminateApplicationNotification {
@@ -357,6 +379,7 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
             return
         }
         guard app.activationPolicy == .regular else { return }
+        expireGrants()
         // A delayed unhide from our own reveal can arrive after Lock all.
         // Hide background windows without treating them as a new user request.
         let wantsOpen = notification.name == NSWorkspace.didActivateApplicationNotification ||
@@ -383,7 +406,28 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         holdCurtainUntil = ProcessInfo.processInfo.systemUptime + 0.45
     }
 
+    private func switched(to pid: pid_t) {
+        guard !autoLocks.isEmpty, !granted.isEmpty else { return }
+        let expired = access.switched(to: pid, rules: autoLocks, now: ProcessInfo.processInfo.systemUptime)
+        if !expired.isEmpty {
+            removeGrants(expired)
+            enforce()
+        }
+    }
+
+    private func expireGrants() {
+        guard !autoLocks.isEmpty, !granted.isEmpty else { return }
+        removeGrants(access.expire(now: ProcessInfo.processInfo.systemUptime))
+    }
+
+    private func removeGrants(_ expired: Set<String>) {
+        guard !expired.isEmpty else { return }
+        for id in expired { granted[id] = nil }
+        objectWillChange.send()
+    }
+
     private func enforce() {
+        expireGrants()
         let visible = protected ? running.filter { !hasGrant(for: $0) && !$0.isHidden } : []
         let now = ProcessInfo.processInfo.systemUptime
         hiding.update(visible: Set(visible.map(\.processIdentifier)), now: now)
@@ -402,6 +446,7 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
 
     func openApplication(_ id: String) {
         guard isProtected(id) else { return }
+        expireGrants()
         if let app = granted[id], hasGrant(for: app) { reveal(app); return }
         requestOpen(id, instance: running.first { $0.bundleIdentifier == id })
     }
@@ -539,6 +584,10 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         let reason: String
         switch request.intent {
         case let .open(id): reason = uiText("Mở khóa \(appName(id)).", "Unlock \(appName(id)).")
+        case let .setAutoLock(id, policy):
+            let name = appName(id)
+            reason = uiText("Đổi tự khóa của \(name) thành “\(policy.title)”. Ứng dụng sẽ khóa lại.",
+                            "Set auto-lock for \(name) to “\(policy.title)”. This will lock the app.")
         case let .changeProtection(enabled):
             reason = enabled ? uiText("Bật bảo vệ ứng dụng đã chọn.", "Protect the selected apps.") :
                 uiText("Tắt bảo vệ ứng dụng đã chọn.", "Stop protecting the selected apps.")
@@ -590,6 +639,12 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
                 reveal(app)
             } else { launch(request, id: id) }
         case .changeProtection: onApproval?()
+        case let .setAutoLock(id, policy):
+            guard isProtected(id) else { return }
+            autoLocks[id] = policy == .off ? nil : policy
+            saveAutoLocks()
+            revoke(id)
+            enforce()
         case .disableLogin: changeLogin(enabled: false)
         case .quit:
             approvedQuit = true

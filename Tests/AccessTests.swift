@@ -3,6 +3,7 @@ import Foundation
 @main
 struct AccessTests {
     static func main() {
+        testAutoLock()
         let brave = "com.brave.Browser"
         let second = "example.second"
         var state = AccessState()
@@ -68,5 +69,41 @@ struct AccessTests {
         print("PASS · independent hide timeouts and recovery")
         print("PASS · independent grants, FIFO, deduplication and cancellation during launch")
         print("PASS · initial lock, duplicate prompts, stale replies, PID binding, fallback failure, admin isolation, relock and delayed launch")
+    }
+
+    private static func testAutoLock() {
+        var state = AccessState()
+        func grant(_ id: String, _ pid: pid_t) {
+            let request = state.begin(.open(id))!
+            precondition(state.finish(request, success: true, pids: [pid]))
+        }
+        grant("A", 10)
+        grant("B", 11)
+        grant("C", 12)
+        grant("D", 13)
+        let rules: [String: AutoLock] = ["A": .immediately, "B": .seconds30, "C": .minute]
+        precondition(state.switched(to: 10, rules: rules, now: 0).isEmpty)
+        precondition(state.switched(to: 99, rules: rules, now: 8) == ["A"])
+        precondition(!state.permits("A", pid: 10))
+        precondition(state.switched(to: 11, rules: rules, now: 29.99).isEmpty)
+        precondition(state.expire(now: 30).isEmpty && state.permits("B", pid: 11))
+        precondition(state.switched(to: 99, rules: rules, now: 35).isEmpty)
+        precondition(state.switched(to: 98, rules: rules, now: 55).isEmpty)
+        let auth = state.begin(.open("E"))!
+        precondition(state.expire(now: 60) == ["C"])
+        precondition(!state.permits("C", pid: 12) && state.pending == auth)
+        precondition(state.switched(to: 11, rules: rules, now: 65) == ["B"])
+        precondition(!state.permits("B", pid: 11) && state.permits("D", pid: 13))
+        precondition(state.finish(auth, success: false, pids: []) == false)
+        grant("B", 14)
+        precondition(state.switched(to: 99, rules: rules, now: 80).isEmpty)
+        state.lock("B")
+        grant("B", 15)
+        precondition(state.expire(now: 120).isEmpty && state.permits("B", pid: 15))
+        precondition(state.switched(to: 99, rules: rules, now: 130).isEmpty)
+        state.lockAll()
+        grant("B", 15)
+        precondition(state.expire(now: 500).isEmpty && state.permits("B", pid: 15))
+        print("PASS · immediate and delayed locks, exact deadline, early return, independent timers and session reset")
     }
 }

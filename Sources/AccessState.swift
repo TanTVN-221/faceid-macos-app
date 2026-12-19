@@ -13,8 +13,14 @@ struct HideTracker {
     }
 }
 
+/// Seconds spent in the background. Missing settings preserve the original session behavior.
+enum AutoLock: Int, CaseIterable {
+    case off = -1, immediately = 0, seconds30 = 30, minute = 60, minutes5 = 300, minutes15 = 900
+}
+
 enum Intent: Equatable {
     case open(String), changeProtection(Bool), disableLogin, quit, setFaceUnlock(Bool), manageFaces, openSettings
+    case setAutoLock(String, AutoLock)
 }
 
 struct AccessRequest: Equatable {
@@ -25,6 +31,7 @@ struct AccessRequest: Equatable {
 /// Grants belong to live process instances and are discarded with the session.
 struct AccessState {
     private var grants: [String: Set<pid_t>] = [:]
+    private var deadlines: [String: TimeInterval] = [:]
     private(set) var pending: AccessRequest?
     private(set) var launching: AccessRequest?
     private var waiting = [String]()
@@ -45,6 +52,29 @@ struct AccessState {
         grants[app]?.contains(pid) == true
     }
 
+    /// An overdue return must reauthenticate even if the next timer tick hasn't fired yet.
+    mutating func switched(to pid: pid_t, rules: [String: AutoLock], now: TimeInterval) -> Set<String> {
+        var expired = expire(now: now)
+        for (id, pids) in grants {
+            guard let policy = rules[id], policy != .off, !pids.contains(pid) else {
+                deadlines[id] = nil
+                continue
+            }
+            if deadlines[id] == nil { deadlines[id] = now + TimeInterval(policy.rawValue) }
+        }
+        expired.formUnion(expire(now: now))
+        return expired
+    }
+
+    mutating func expire(now: TimeInterval) -> Set<String> {
+        let expired = Set(deadlines.compactMap { $0.value <= now ? $0.key : nil })
+        for id in expired {
+            deadlines[id] = nil
+            grants[id] = nil
+        }
+        return expired
+    }
+
     mutating func begin(_ intent: Intent) -> AccessRequest? {
         guard pending == nil, launching == nil else { return nil }
         let request = AccessRequest(intent: intent)
@@ -57,6 +87,7 @@ struct AccessState {
         pending = nil
         guard success else { return false }
         if case let .open(app) = request.intent {
+            deadlines[app] = nil
             grants[app] = pids
             if pids.isEmpty { launching = request }
         }
@@ -71,6 +102,7 @@ struct AccessState {
     }
 
     mutating func lock(_ app: String) {
+        deadlines[app] = nil
         waiting.removeAll { $0 == app }
         grants.removeValue(forKey: app)
         if pending?.intent == .open(app) { pending = nil }
@@ -78,6 +110,7 @@ struct AccessState {
     }
 
     mutating func lockAll() {
+        deadlines.removeAll()
         waiting.removeAll()
         grants.removeAll()
         pending = nil

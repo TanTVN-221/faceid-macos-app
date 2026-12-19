@@ -6,8 +6,8 @@
 <key>CFBundleName</key><string>Brave Guard</string>
 <key>CFBundleDisplayName</key><string>Brave Guard</string>
 <key>CFBundleExecutable</key><string>BraveGuard</string>
-<key>CFBundleVersion</key><string>29</string>
-<key>CFBundleShortVersionString</key><string>0.8.0</string>
+<key>CFBundleVersion</key><string>30</string>
+<key>CFBundleShortVersionString</key><string>0.8.1</string>
 <key>CFBundleIconFile</key><string>BraveGuard.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
