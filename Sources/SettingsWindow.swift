@@ -10,7 +10,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private let navigation = SettingsNavigation()
 
     init(owner: GuardApp, library: FaceLibrary = FaceLibrary()) {
-        scan = ScanModel(library: library)
+        scan = ScanModel(library: library, onCredentialChange: { [weak owner] id in
+            owner?.credentialChanged(id)
+        })
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 500),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
@@ -34,6 +36,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     }
 
     func hide() {
+        navigation.accessFace = nil
         navigation.pinFace = nil
         cancelScan()
         if let sheet = window.attachedSheet { window.endSheet(sheet); sheet.orderOut(nil) }
@@ -57,6 +60,7 @@ private enum SettingsPage { case apps, faces, settings }
 private final class SettingsNavigation: ObservableObject {
     @Published var page = SettingsPage.apps
     @Published var scanning = false
+    @Published var accessFace: SavedFace?
     @Published var pinFace: SavedFace?
 }
 
@@ -65,6 +69,7 @@ private struct SettingsView: View {
     @ObservedObject var scan: ScanModel
     @ObservedObject var navigation: SettingsNavigation
     @State private var deleting: SavedFace?
+    @State private var newlyEnrolled: SavedFace?
     @AppStorage(InterfaceLanguage.key) private var language = InterfaceLanguage.vietnamese.rawValue
     @AppStorage(InterfaceAppearance.key) private var appearance = InterfaceAppearance.system.rawValue
     private let paper = Color(nsColor: .windowBackgroundColor)
@@ -105,9 +110,18 @@ private struct SettingsView: View {
             scan.message = ""
             scan.refresh()
         }
-        .sheet(isPresented: $navigation.scanning, onDismiss: { scan.end() }) {
+        .sheet(isPresented: $navigation.scanning, onDismiss: {
+            scan.end()
+            if let face = newlyEnrolled {
+                newlyEnrolled = nil
+                navigation.accessFace = face
+            }
+        }) {
             if scan.pendingProfile != nil {
-                FacePINEditor(name: scan.name, save: scan.finishNewProfile(pin:))
+                FacePINEditor(name: scan.name) { pin in
+                    try scan.finishNewProfile(pin: pin)
+                    newlyEnrolled = scan.selected
+                }
             } else {
                 VStack(spacing: 0) {
                     ScanView(model: scan)
@@ -115,6 +129,9 @@ private struct SettingsView: View {
                         .keyboardShortcut(.cancelAction).padding(.bottom, 14)
                 }.background(paper)
             }
+        }
+        .sheet(item: $navigation.accessFace) { face in
+            ProfileAccessView(owner: owner, face: face)
         }
         .sheet(item: $navigation.pinFace) { face in
             FacePINEditor(name: face.name) { try scan.setPIN($0, for: face) }
@@ -147,7 +164,8 @@ private struct SettingsView: View {
                 Spacer()
                 if !scan.faces.isEmpty { addFace }
             }
-            Text(uiText("Đăng ký và đối chiếu mẫu 2D trên máy Mac này.", "Enroll and compare face profiles on this Mac.")).foregroundStyle(.secondary)
+            Text(uiText("Hồ sơ mới chưa có quyền mở ứng dụng. Chọn Quyền để cấp quyền.",
+                        "New profiles start with no apps. Choose Access to grant permission.")).foregroundStyle(.secondary)
             Divider()
             if scan.storageIssue {
                 Text(scan.message)
@@ -168,6 +186,8 @@ private struct SettingsView: View {
                                 Image(systemName: "person.crop.circle.fill").font(.title).foregroundStyle(Color.accentColor)
                                 Text(face.name).font(.headline).lineLimit(2)
                                 Spacer()
+                                Button(uiText("Quyền", "Access")) { navigation.accessFace = face }
+                                    .disabled(scan.needsPIN.contains(face.id))
                                 Button(scan.needsPIN.contains(face.id) ? uiText("Đặt PIN", "Set PIN") : uiText("Mã PIN", "PIN")) { owner.manageFaces { navigation.pinFace = face } }
                                 Button(uiText("Cập nhật góc", "Update angles")) { owner.manageFaces { presentScan(face, updatingAngles: true) } }
                                     .disabled(scan.needsPIN.contains(face.id))
@@ -218,8 +238,8 @@ private struct SettingsView: View {
                 Toggle(uiText("Quét khuôn mặt khi mở ứng dụng được bảo vệ", "Scan my face when a protected app opens"),
                        isOn: Binding(get: { owner.faceUnlockEnabled }, set: owner.setFaceUnlock))
                     .toggleStyle(.switch)
-                Text(uiText("Mọi hồ sơ có PIN đều có thể mở các ứng dụng đã chọn. Bạn có thể chạm Touch ID ngay khi quét hoặc nhập PIN sau khi quét thất bại. Camera 2D có thể nhận nhầm người hoặc ảnh chụp.",
-                            "All profiles with a PIN can unlock any selected app. Use Touch ID while scanning or enter a PIN after a failed scan. The 2D camera may accept a photo or another person."))
+                Text(uiText("Chọn Khuôn mặt → Quyền để giới hạn ứng dụng cho từng hồ sơ. Bạn có thể chạm Touch ID ngay khi quét hoặc nhập PIN sau khi quét thất bại. Camera 2D có thể nhận nhầm người hoặc ảnh chụp.",
+                            "Choose Faces → Access to limit which apps each profile can unlock. Use Touch ID while scanning or enter a PIN after a failed scan. The 2D camera may accept a photo or another person."))
                     .font(.callout).foregroundStyle(.secondary)
                 if owner.faceUnlockEnabled {
                     Button(uiText("Kiểm tra quyền đọc mẫu…", "Check profile access…"), action: owner.checkFaceAccess)
@@ -306,4 +326,75 @@ struct FacePINEditor: View {
         }
     }
 
+}
+
+private struct ProfileAccessView: View {
+    @ObservedObject var owner: GuardApp
+    let face: SavedFace
+    @Environment(\.dismiss) private var dismiss
+    @State private var all = false
+    @State private var allowed = Set<String>()
+    @State private var loaded = false
+    @State private var error = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label(face.name, systemImage: "person.crop.circle.fill").font(.title2.bold()).lineLimit(2)
+            Text(uiText("Quyền mở bằng khuôn mặt và PIN", "Face and PIN access")).font(.headline)
+            Toggle(uiText("Tất cả ứng dụng hiện tại và sau này", "All current and future protected apps"), isOn: $all)
+                .toggleStyle(.switch).disabled(!loaded)
+            if loaded {
+                let apps = owner.selected.union(allowed).map(owner.target).sorted {
+                    $0.name.localizedStandardCompare($1.name) == .orderedAscending
+                }
+                if all {
+                    Text(uiText("Hồ sơ này có thể mở mọi ứng dụng được bảo vệ, kể cả ứng dụng thêm sau này.",
+                                "This profile can unlock every protected app, including apps you add later."))
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if apps.isEmpty {
+                    Text(uiText("Chưa có ứng dụng được bảo vệ.", "No protected apps yet."))
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(apps) { app in
+                                Toggle(isOn: Binding(get: { allowed.contains(app.id) }, set: { enabled in
+                                    if enabled { allowed.insert(app.id) } else { allowed.remove(app.id) }
+                                })) {
+                                    Text(app.name).lineLimit(1)
+                                    if !owner.isProtected(app.id) { Text(uiText("Đã tắt bảo vệ", "Protection off")) }
+                                }.help(app.id)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                    }.frame(height: min(154, CGFloat(apps.count * 30 + 16)))
+                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                }
+                if !all && allowed.isEmpty {
+                    Text(uiText("Hồ sơ này sẽ không mở được ứng dụng nào.", "This profile won’t unlock any apps.")).foregroundStyle(.orange)
+                }
+            }
+            Spacer(minLength: 0)
+            Text(uiText("Lưu sẽ khóa lại tất cả ứng dụng. Touch ID và mật khẩu Mac vẫn dùng được.",
+                        "Saving locks all apps again. Touch ID and your Mac password remain available."))
+                .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+            if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+            HStack {
+                Spacer()
+                Button(uiText("Hủy", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(uiText("Lưu", "Save")) {
+                    owner.saveAccess(all ? nil : allowed, for: face) { ok in
+                        if ok { dismiss() }
+                        else { error = uiText("Không lưu được quyền.", "Could not save permissions.") }
+                    }
+                }.disabled(!loaded).keyboardShortcut(.defaultAction)
+            }
+        }.padding(24).frame(width: 430, height: 446).background(Color(nsColor: .windowBackgroundColor))
+        .onAppear {
+            do {
+                let saved = try owner.profileAccess(face)
+                all = saved == nil
+                allowed = saved ?? owner.selected
+                loaded = true
+            } catch { self.error = uiText("Không đọc được hồ sơ.", "Could not read profile.") }
+        }
+    }
 }

@@ -17,6 +17,7 @@ final class ScanModel: ObservableObject {
     @Published private(set) var needsPIN = Set<String>()
     @Published private(set) var pendingProfile: FaceProfile?
     private let library: FaceLibrary
+    private let onCredentialChange: (String) -> Void
     @Published private(set) var updatingAngles = false
     @Published var mode: AngleEnrollment.Mode = .circle
     @Published private(set) var ring: AngleEnrollment.Ring?
@@ -30,7 +31,9 @@ final class ScanModel: ObservableObject {
     private var compareRun = FaceMatchRun(profiles: [])
 
     init(library: FaceLibrary = FaceLibrary(),
+         onCredentialChange: @escaping (String) -> Void = { _ in },
          makeCapture: @escaping @MainActor (ScanPurpose) -> FrameCapture = { FaceCapture(purpose: $0) }) {
+        self.onCredentialChange = onCredentialChange
         self.makeCapture = makeCapture
         self.library = library
         refresh()
@@ -143,6 +146,7 @@ final class ScanModel: ObservableObject {
         guard selected == nil, let pendingProfile else { throw CocoaError(.validationMissingMandatoryProperty) }
         selected = try library.save(pendingProfile, name: name.trimmingCharacters(in: .whitespacesAndNewlines), pin: pin)
         var saved = pendingProfile
+        saved.setAccess([])
         saved.pin = pin
         finishEnrollment(saved)
     }
@@ -170,6 +174,7 @@ final class ScanModel: ObservableObject {
 
     func setPIN(_ verifier: FacePIN, for face: SavedFace) throws {
         try library.setPIN(verifier, for: face.id)
+        onCredentialChange(face.id)
         if selected == face { profile?.pin = verifier }
         refresh()
         message = uiText("Đã lưu PIN cho ", "Saved PIN for ") + face.name + "."
@@ -178,6 +183,7 @@ final class ScanModel: ObservableObject {
     func erase(_ face: SavedFace) {
         do {
             try library.delete(face.id)
+            onCredentialChange(face.id)
             selected = nil
             refresh()
             profile = nil

@@ -94,6 +94,9 @@ private struct ProbeFailure: Error { let step: String }
         b.enrollmentEmbedding = [0, 1] + [Float](repeating: 0, count: 126)
         let saved = try library.save(FaceProfile(samples: [a,texture,texture])!, name: "Fixture", pin: FacePIN("0123")!)
         let second = try library.save(FaceProfile(samples: [a,texture,texture])!, name: "Other", pin: FacePIN("8542")!)
+        guard try library.read(saved.id).allowedApps == [] else { throw ProbeFailure(step: "default access") }
+        try library.setAccess([target], for: saved.id)
+        try library.setAccess([target], for: second.id)
         let camera = FixtureCamera()
         let system = FixtureAuth()
         var pid: pid_t = -1
@@ -312,7 +315,55 @@ private struct ProbeFailure: Error { let step: String }
         try await Task.sleep(nanoseconds: 100_000_000)
         guard !changedFaces else { throw ProbeFailure(step: "unverified enrollment") }
         system.touchAvailable = false
-        try library.delete(second.id)
+        let scan = ScanModel(library: library, onCredentialChange: guardApp.credentialChanged)
+        guardApp.openApplication(target)
+        camera.receive?(.failed("fixture"))
+        let mixedPIN = try prompt()
+        await mixedPIN.verifyPIN("9999", for: saved.id)
+        let firstAttempts = PINAttempts(defaults: defaults, id: saved.id)
+        guard firstAttempts.remaining() > 0 else { throw ProbeFailure(step:"missing profile cooldown") }
+        await mixedPIN.verifyPIN("8542", for: second.id)
+        try await wait("second PIN during first cooldown") { guardApp.hasGrant(for: brave) && !brave.isHidden }
+        guard firstAttempts.remaining() > 0 else { throw ProbeFailure(step:"another PIN cleared cooldown") }
+        try scan.setPIN(FacePIN("3210")!, for: second)
+        try await wait("PIN change revokes grant") { !guardApp.hasGrant(for: brave) && brave.isHidden }
+        guard firstAttempts.remaining() > 0 else { throw ProbeFailure(step:"PIN edit cleared wrong cooldown") }
+        var savedAccess = false
+        guardApp.saveAccess([], for: second) { savedAccess = $0 }
+        guard let approve = system.answer, !savedAccess else { throw ProbeFailure(step: "access owner gate") }
+        system.answer = nil
+        guardApp.openApplication(target)
+        guardApp.openApplication(target)
+        approve(true, nil)
+        try await wait("queued open after saving permissions") { savedAccess && camera.receive != nil }
+        guard try prompt().pinFaces == [saved] else { throw ProbeFailure(step:"queued request used stale rights") }
+        guardApp.lockNow()
+        try library.setPIN(FacePIN("8542")!, for: second.id)
+        _ = try library.update(second.id, profile: FaceProfile(samples:[b,b,b])!)
+        guardApp.openApplication(target)
+        guard try prompt().pinFaces == [saved] else { throw ProbeFailure(step:"restricted PIN visible") }
+        frames(b)
+        guard try prompt().outcome != true else { throw ProbeFailure(step:"restricted face accepted") }
+        guardApp.lockNow()
+        try library.setAccess(["other.app"], for: saved.id)
+        let priorStarts = camera.starts
+        guardApp.openApplication(target)
+        guard system.answer != nil, camera.starts == priorStarts else { throw ProbeFailure(step:"Mac-only fallback") }
+        guardApp.lockNow()
+        system.answer = nil
+        print("PASS · owner gate, restricted face and PIN, angle and PIN updates, Mac-only fallback")
+        try library.setAccess([target], for: second.id)
+        guardApp.openApplication(target)
+        frames(b)
+        try await wait("face before deletion") { guardApp.hasGrant(for: brave) && !brave.isHidden }
+        guardApp.manageFaces { scan.erase(second) }
+        let confirmDeletion = system.answer
+        system.answer = nil
+        confirmDeletion?(true, nil)
+        try await wait("deletion revokes grant") {
+            !scan.faces.contains(second) && !guardApp.hasGrant(for: brave) && brave.isHidden
+        }
+        print("PASS · isolated PIN delays, PIN change and deletion relock, queued app uses new permissions")
         try library.delete(saved.id)
         let starts = camera.starts
         guardApp.openApplication(target)
@@ -340,6 +391,7 @@ private struct ProbeFailure: Error { let step: String }
             kSecValueData as String: try JSONEncoder().encode(FaceProfile(samples: [a,a,a])!)]
         guard SecItemAdd(restricted as CFDictionary, nil) == errSecSuccess else { throw ProbeFailure(step: "restricted fixture") }
         let healthy = try library.save(FaceProfile(samples: [a,a,a])!, name: "Readable", pin: FacePIN("0147")!)
+        try library.setAccess([target], for: healthy.id)
         var corrupt = restricted
         corrupt.removeValue(forKey: kSecAttrAccess as String)
         corrupt[kSecAttrAccount as String] = "damaged"

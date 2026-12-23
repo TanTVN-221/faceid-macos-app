@@ -55,6 +55,15 @@ struct AccessTests {
         state.lockAll()
         precondition(state.nextOpen() == nil && !state.permits(second, pid: 43))
         precondition(!state.bindLaunch(start, app: brave, pid: 42))
+        let granted = state.begin(.open(brave))!
+        precondition(state.finish(granted, success: true, pids: [44]))
+        let editing = state.begin(.manageFaces)!
+        precondition(state.enqueue(second) && state.enqueue("third"))
+        precondition(state.finish(editing, success: true, pids: []))
+        state.revokeGrants()
+        precondition(!state.permits(brave, pid: 44))
+        precondition(state.nextOpen() == second && state.nextOpen() == "third")
+        print("PASS · policy changes revoke grants without losing queued requests")
         var hiding = HideTracker()
         hiding.update(visible: [21], now: 0)
         precondition(hiding.needsCover && hiding.failures.isEmpty)

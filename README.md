@@ -1,22 +1,22 @@
 # Brave Guard for macOS
 
-**[Download BraveGuard.dmg](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.8.1/BraveGuard.dmg) · [v0.8.1 pre-release](https://github.com/TanTVN-221/faceid-macos-app/releases/tag/v0.8.1) · By Nhật Tân**
+**[Download Brave Guard v0.9.0 for Apple silicon](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.9.0/BraveGuard.dmg) · [Pre-release notes](https://github.com/TanTVN-221/faceid-macos-app/releases/tag/v0.9.0) · [Build from source](#build-from-source) · By Nhật Tân**
 
 Brave Guard hides the windows of Mac apps you choose. Unlock an app with Touch ID or your Mac password. If you enable the camera, you can also use your face or enter a four-digit profile PIN after a failed scan.
 
-![Brave Guard 0.8.1 with a one-minute delay for Brave Browser, immediate locking for Mail and auto-lock off for Notes.](docs/images/applications.png)
+![Brave Guard 0.9.0 with a one-minute delay for Brave Browser, immediate locking for Mail and auto-lock off for Notes.](docs/images/applications.png)
 
 > **Try each app with non-sensitive content first.** macOS may display a window before Brave Guard can hide it. An earlier test recorded two readable frames in Brave. Some apps may refuse to hide. Brave Guard can’t prevent a process from running, hide notifications, encrypt files or protect your apps when Guard is closed. Its 2D webcam check lacks the depth and infrared checks of [Apple Face ID](https://support.apple.com/en-us/102381). A photo, video or another person could fool it.
 
-## What’s new in v0.8.1
+## What’s new in v0.9.0
 
-You can now choose how soon **each app locks when you switch away**. For example, Mail can lock immediately while Brave stays unlocked for a minute. Existing apps keep their previous behavior until you choose a timer.
+Each face profile can have its own list of allowed apps. For example, a guest can unlock Brave with their face or PIN while Mail stays restricted to you. Lock already open apps before handing over your Mac.
 
 ## 1. Install Brave Guard
 
-The [v0.8.1 installer](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.8.1/BraveGuard.dmg) is for **Apple silicon Macs running macOS 13 or later**. You can also [build from source](#build-from-source).
+On an **Apple silicon Mac running macOS 13 or later**, [download BraveGuard.dmg](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.9.0/BraveGuard.dmg). This pre-release is ad-hoc signed. macOS may prevent it from opening.
 
-This pre-release uses an ad-hoc signature. macOS may prevent it from opening. The [release page](https://github.com/TanTVN-221/faceid-macos-app/releases/tag/v0.8.1) includes the SHA-256 checksum.
+If you’re upgrading from v0.8.1, review existing profiles in **Faces → Access**. Older versions can’t read restricted profiles.
 
 1. Open `BraveGuard.dmg` and drag **Brave Guard** into **Applications**. If you’re updating, choose **Quit Brave Guard…** from the shield menu first, then choose **Replace** when Finder asks.
 2. Open **Brave Guard** from Applications. Use Touch ID or your Mac login password to open its settings. macOS asks again each time you reopen the settings window.
@@ -46,11 +46,11 @@ The timer starts when another app takes the foreground. It does not count idle t
 
 ## 3. Optional face unlock and required profile PIN
 
-Skip this section if you prefer Touch ID or your Mac password. **Every enrolled profile with a current PIN can unlock every selected app** when face unlock is on.
+Skip this section if you prefer Touch ID or your Mac password. **New profiles start with no app permissions.** Existing profiles retain their permissions, including unrestricted access for profiles from v0.8.1. Review them before sharing your Mac.
 
 Open **Faces**. The bottom of the sidebar shows the author and installed version. Select **Add face** and enter a profile name. If you already have a profile, choose **Update angles** beside its name. Updating keeps your PIN and original front-facing reference.
 
-![Faces in light mode showing Update angles, Compare and version 0.8.1.](docs/images/faces.png)
+![Faces in light mode showing Update angles, Compare and version 0.9.0.](docs/images/faces.png)
 
 Choose a scan mode and click **Start scan**. Allow camera access if macOS asks.
 
@@ -66,7 +66,7 @@ These examples use a placeholder icon. During your scan, the circle shows your l
 
 1. Look straight at the camera until the first angle is captured. Keep both eyes visible and follow the prompts. You can save a new profile early after the first angle. Updates require all the angles in the selected mode and finish automatically.
 2. For a new profile, when the **Set PIN** sheet opens, type four digits. The first box already has keyboard focus. After the fourth digit, focus moves to **Confirm PIN** automatically. You can also paste a four-digit PIN, including one that starts with zero.
-3. Enter the same four digits again. Press **Return** or click **Save PIN** to save the face and PIN together. **Cancel** discards the new enrollment. To change a saved PIN later, choose **Faces → PIN** beside the profile name.
+3. Enter the same four digits again. Press **Return** or click **Save PIN** to save the face and PIN together. **Cancel** discards the new enrollment. After saving, choose which apps the profile may unlock in **Access**. If you cancel this step, the profile stays saved with no app permissions. To change a saved PIN later, choose **Faces → PIN** beside the profile name.
 
 ![Set PIN for Minh in dark mode. Four dots fill the first row. The blue outline on the first Confirm PIN box shows where the next digit goes.](docs/images/set-pin.png)
 
@@ -75,6 +75,20 @@ If more than one person may have appeared during enrollment on an older version,
 During enrollment, the bundled SFace model compares each new angle with the original front view. If tracking stops, face forward again to resume with your existing progress. Camera images are processed in memory. Brave Guard stores the face profile in the Keychain on your Mac.
 
 Unlock and **Compare** use SFace for profiles with a front-facing SFace sample. New scans also save one SFace sample per additional direction. Two supporting directions can help verify a turned face that still resembles the front view. Profiles from before SFace continue to use the older texture comparison until you choose **Update angles**.
+
+### Choose apps for a profile
+
+1. Go to **Faces → Access** beside the profile name. If needed, set its four-digit PIN first.
+2. Leave **All current and future protected apps** off and check only the apps this person can open. Leave every box unchecked to pause face and PIN access without deleting the profile.
+3. Choose **Save** and approve with Touch ID or your Mac password.
+
+<img src="docs/images/permissions.png" width="430" alt="Only Brave Browser is selected for Minh." />
+
+Saving permissions, changing a PIN or deleting a profile locks all protected apps. Requests waiting during a permission change keep their order and use the saved permissions.
+
+The same list applies to face matching and PIN entry. New apps stay excluded from restricted profiles until you select them. Changing a PIN or updating face angles preserves the list in Keychain. Permissions follow the app identifier, even if you turn protection off and back on.
+
+Touch ID and the Mac password can still open any protected app. If no eligible profile is allowed, Brave Guard uses macOS authentication directly. Restrictions apply at unlock time. Anyone using an already unlocked app can see its windows.
 
 ## 4. Try face unlock
 
@@ -88,7 +102,9 @@ Quitting a protected app ends its unlock session. Screen lock and sleep lock all
 
 Brave Guard starts its **10-second** scan with the first analyzed frame. An initial mismatch gives you time to adjust your position. If the camera fails or sends no frames for 15 seconds during startup, the app goes directly to the fallback screen. Sleep or a locked screen cancels authentication. An interrupted Brave Guard prompt starts a fresh check when the Mac is ready again.
 
-If your profile has a current PIN, the four boxes appear automatically. Select your profile if needed, type your PIN and press **Return** or click **Unlock**. You can also touch the Touch ID sensor while entering the PIN. Either method can unlock the requested app on its own.
+If your profile is allowed to open the app and has a current PIN, the four boxes appear automatically. Select your profile if needed, type your PIN and press **Return** or click **Unlock**. You can also touch the Touch ID sensor while entering the PIN. Either method can unlock the requested app on its own.
+
+A wrong PIN starts a delay for that profile across all apps. The delay doubles from 2 seconds up to 60 seconds. Other profiles can still authenticate. Only entering the correct PIN for that profile or changing its PIN resets its counter.
 
 ![The PIN form opens automatically with Touch ID and a separate Mac password button.](docs/images/unlock-options.png)
 
@@ -110,7 +126,7 @@ Choose **Mac password…** to use the macOS authentication dialog. If it offers 
 - **An app moved or can’t be verified.** Use **Applications → Add…** to select the trusted copy again. If you have several copies, keep only the intended copy running.
 - **The camera doesn’t start.** Check that **Scan my face when a protected app opens** is on. If you previously denied camera access, open Brave Guard’s **Settings**, click **Open camera privacy settings…**, and allow Brave Guard to use the camera.
 - **My face stops matching when I move.** Center one face in the frame so both eyes are visible. Move a little closer if prompted. Choose **Faces → Update angles → Circle · 9 angles** and scan at your usual working distance.
-- **I don’t see the PIN field, or I’ve forgotten my PIN.** The PIN option appears after an unsuccessful scan if a profile has a four-digit PIN. For a profile with a missing or older six-digit PIN, open Brave Guard with Touch ID or your Mac password and choose **Faces → Set PIN**. The existing face becomes available immediately after you save the new PIN. To change a current PIN, choose **Faces → PIN**.
+- **I don’t see the PIN field, or I’ve forgotten my PIN.** The PIN option appears after an unsuccessful scan if a profile has a four-digit PIN. For a profile with a missing or older six-digit PIN, open Brave Guard with Touch ID or your Mac password and choose **Faces → Set PIN**. Check **Faces → Access** to confirm the profile has permission for this app. To change a current PIN, choose **Faces → PIN**.
 - **Brave Guard can’t read my profile after an update.** Choose **Settings → Check profile access…** and follow the Keychain prompt if macOS asks for permission. Settings lists any profiles it still cannot read. Your other readable profiles and their PINs remain available.
 
 ## Build from source

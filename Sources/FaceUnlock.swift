@@ -203,13 +203,15 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
         window.setFrame(frame, display: true)
     }
 
+    func clearPINError() { pinError = "" }
+
     func verifyPIN(_ pin: String, for id: String) async {
         guard enteringPIN, completion != nil, !checkingPIN, FacePIN.accepts(pin),
               let verifier = registered.first(where: { $0.face.id == id })?.profile.pin else { return }
-        let retryDate = defaults.double(forKey: "pinNextTry")
-        let wait = retryDate - Date().timeIntervalSince1970
+        let attempts = PINAttempts(defaults: defaults, id: id)
+        let wait = attempts.remaining()
         guard wait <= 0 else {
-            pinError = uiText("Thử lại sau \(Int(ceil(min(wait, 60)))) giây.", "Try again in \(Int(ceil(min(wait, 60)))) seconds.")
+            pinError = uiText("Thử lại sau \(wait) giây.", "Try again in \(wait) seconds.")
             return
         }
         checkingPIN = true
@@ -217,12 +219,10 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
         checkingPIN = false
         guard completion != nil, canUseSystem else { return }
         if valid {
+            attempts.clear()
             finish(.authorized)
         } else {
-            let failures = min(max(0, defaults.integer(forKey: "pinFailures")), 5) + 1
-            let delay = min(60, 1 << failures)
-            defaults.set(failures, forKey: "pinFailures")
-            defaults.set(Date().addingTimeInterval(Double(delay)).timeIntervalSince1970, forKey: "pinNextTry")
+            let delay = attempts.fail()
             pinError = uiText("PIN chưa đúng. Thử lại sau \(delay) giây.", "Incorrect PIN. Try again in \(delay) seconds.")
         }
     }
@@ -403,7 +403,7 @@ private struct UnlockView: View {
                     ForEach(prompt.pinFaces) { Text($0.name).tag($0.id) }
                 }
                 .frame(maxWidth: 250).disabled(prompt.checkingPIN)
-                .onChange(of: faceID) { _ in pin = ""; focusedRow = .pin }
+                .onChange(of: faceID) { _ in pin = ""; prompt.clearPINError(); focusedRow = .pin }
             } else if let face = prompt.pinFaces.first {
                 Text(face.name).lineLimit(1).foregroundStyle(.secondary)
             }

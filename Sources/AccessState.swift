@@ -109,10 +109,14 @@ struct AccessState {
         if launching?.intent == .open(app) { launching = nil }
     }
 
-    mutating func lockAll() {
+    mutating func revokeGrants() {
         deadlines.removeAll()
-        waiting.removeAll()
         grants.removeAll()
+    }
+
+    mutating func lockAll() {
+        revokeGrants()
+        waiting.removeAll()
         pending = nil
         launching = nil
     }

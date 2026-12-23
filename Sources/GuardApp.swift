@@ -9,11 +9,15 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
     private let faceLibrary: FaceLibrary
     private let makeUnlockCapture: @MainActor () -> FrameCapture
     private let makeAuthContext: () -> LAContext
+    private let activateApp: (NSRunningApplication) -> Bool
     private let tracksProcess: (NSRunningApplication) -> Bool
 
     init(defaults: UserDefaults = .standard, faceLibrary: FaceLibrary = FaceLibrary(),
          makeUnlockCapture: @escaping @MainActor () -> FrameCapture = { FaceCapture(purpose: .unlock) },
          makeAuthContext: @escaping () -> LAContext = { LAContext() },
+         activateApp: @escaping (NSRunningApplication) -> Bool = {
+             $0.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+         },
          tracksProcess: @escaping (NSRunningApplication) -> Bool = { _ in true }) {
         let selection = Set((defaults.stringArray(forKey: "protectedApplications") ?? []).filter(AppTarget.allowed))
         self.selected = selection
@@ -25,6 +29,7 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         self.requirements = defaults.dictionary(forKey: "protectedAppRequirements") as? [String: Data] ?? [:]
         self.makeUnlockCapture = makeUnlockCapture
         self.makeAuthContext = makeAuthContext
+        self.activateApp = activateApp
         self.faceLibrary = faceLibrary
         self.defaults = defaults
         self.tracksProcess = tracksProcess
@@ -43,6 +48,9 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
     private var suspended = Set<String>()
     private var resumeUnlock: String?
     private var wakeTask: Task<Void, Never>?
+    private var revealTask: Task<Void, Never>?
+    private var revealTarget: NSRunningApplication?
+    private var relocking: [NSRunningApplication: TimeInterval] = [:]
     private var hiding = HideTracker()
     @Published private(set) var hideFailures = Set<String>()
     private var holdCurtainUntil: TimeInterval = 0
@@ -94,7 +102,8 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         updateIcon()
         let center = workspace.notificationCenter
         for name in [NSWorkspace.willLaunchApplicationNotification, NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didActivateApplicationNotification,
-                     NSWorkspace.didUnhideApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+                     NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification,
+                     NSWorkspace.didTerminateApplicationNotification] {
             center.addObserver(self, selector: #selector(applicationEvent), name: name, object: nil)
         }
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification,
@@ -312,14 +321,32 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
 
     @objc func lockNow() { note = ""; relock() }
 
-    private func relock(closeSettings: Bool = true) {
+    func credentialChanged(_ id: String) {
+        PINAttempts(defaults: defaults, id: id).clear()
+        revokeGrants()
+    }
+
+    // A settings edit ends all open sessions. Requests queued behind owner
+    // authentication still go through drainQueue and read the updated Keychain.
+    private func revokeGrants() {
+        cancelReveal()
+        for app in granted.values { markRelocking(app) }
+        granted.removeAll()
+        access.revokeGrants()
+        objectWillChange.send()
+        enforce()
+    }
+
+    private func relock() {
+        cancelReveal()
         wakeTask?.cancel()
         wakeTask = nil
         resumeUnlock = nil
         unlockPrompt?.stop()
         unlockPrompt = nil
-        if closeSettings { settings?.hide() }
+        settings?.hide()
         requested.removeAll()
+        for app in granted.values { markRelocking(app) }
         granted.removeAll()
         access.lockAll()
         objectWillChange.send()
@@ -365,11 +392,24 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
 
     @objc private func applicationEvent(_ notification: Notification) {
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+        if notification.name == NSWorkspace.didHideApplicationNotification {
+            // A real hide completes the lock. A user can reopen immediately.
+            relocking[app] = nil
+            return
+        }
+        defer { drainQueue() }
         if notification.name == NSWorkspace.didActivateApplicationNotification,
            app.processIdentifier != ProcessInfo.processInfo.processIdentifier, app.activationPolicy == .regular {
             settings?.hide()
-            // Include switches to unprotected apps such as Finder.
-            if tracksProcess(app) { switched(to: app.processIdentifier) }
+            // An actual foreground switch ends the retry window. Never pull
+            // focus back if the user already chose a different application.
+            // A launch-time hide can temporarily return focus to the app behind
+            // the target. Wait for the reveal check instead of dropping the grant.
+            let transient = revealTarget.map { !$0.isEqual(app) && ($0.isHidden || !$0.isFinishedLaunching) } ?? false
+            if !transient && app.isActive && tracksProcess(app) {
+                if let target = revealTarget, !target.isEqual(app) { cancelReveal() }
+                switched(to: app.processIdentifier)
+            }
         }
         guard let id = app.bundleIdentifier, isProtected(id), tracksProcess(app) else { return }
         if notification.name == NSWorkspace.didTerminateApplicationNotification {
@@ -380,10 +420,11 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         }
         guard app.activationPolicy == .regular else { return }
         expireGrants()
-        // A delayed unhide from our own reveal can arrive after Lock all.
-        // Hide background windows without treating them as a new user request.
-        let wantsOpen = notification.name == NSWorkspace.didActivateApplicationNotification ||
-            (notification.name == NSWorkspace.didUnhideApplicationNotification && app.isActive)
+        // A delayed activation or unhide from our own reveal can arrive after
+        // Lock all, even before the app has resigned the foreground.
+        let wantsOpen = app.isActive && (notification.name == NSWorkspace.didActivateApplicationNotification ||
+            notification.name == NSWorkspace.didUnhideApplicationNotification)
+        let wasRelocking = (relocking[app] ?? 0) > ProcessInfo.processInfo.systemUptime
         let denied = !hasGrant(for: app)
         if denied {
             // Hide and cover immediately, even if AppKit still reports the old hidden state.
@@ -392,7 +433,7 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         }
         enforce()
         let launchedForScan = notification.name == NSWorkspace.didLaunchApplicationNotification
-        if (wantsOpen || launchedForScan) && denied { requestOpen(id, instance: app) }
+        if (wantsOpen || launchedForScan) && denied && !wasRelocking { requestOpen(id, instance: app) }
     }
 
     func hasGrant(for app: NSRunningApplication) -> Bool {
@@ -422,14 +463,24 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
 
     private func removeGrants(_ expired: Set<String>) {
         guard !expired.isEmpty else { return }
+        if let id = revealTarget?.bundleIdentifier, expired.contains(id) { cancelReveal() }
         for id in expired { granted[id] = nil }
         objectWillChange.send()
+    }
+
+    private func markRelocking(_ app: NSRunningApplication) {
+        // AppKit may briefly report hidden + inactive while an earlier reveal
+        // is still in flight. Ignore only workspace events for this instance.
+        relocking[app] = ProcessInfo.processInfo.systemUptime + 0.45
     }
 
     private func enforce() {
         expireGrants()
         let visible = protected ? running.filter { !hasGrant(for: $0) && !$0.isHidden } : []
         let now = ProcessInfo.processInfo.systemUptime
+        relocking = relocking.filter { app, deadline in
+            now < deadline && !app.isTerminated && !hasGrant(for: app)
+        }
         hiding.update(visible: Set(visible.map(\.processIdentifier)), now: now)
         let failed = Set(visible.filter { hiding.failures.contains($0.processIdentifier) }.compactMap(\.bundleIdentifier))
         if failed != hideFailures {
@@ -458,11 +509,14 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         }
         guard access.enqueue(id) else { return }
         requested[id] = instance
+        if let target = revealTarget, target.isFinishedLaunching, target.isActive, !target.isHidden {
+            cancelReveal()
+        }
         drainQueue()
     }
 
     private func drainQueue() {
-        guard suspended.isEmpty, wakeTask == nil else { return }
+        guard suspended.isEmpty, wakeTask == nil, revealTask == nil else { return }
         while let id = access.nextOpen() {
             guard isProtected(id), requested[id]?.isTerminated != true else {
                 requested[id] = nil
@@ -481,6 +535,8 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
     }
 
     private func revoke(_ id: String) {
+        if let app = granted[id] { markRelocking(app) }
+        if revealTarget?.bundleIdentifier == id { cancelReveal() }
         if resumeUnlock == id {
             wakeTask?.cancel()
             wakeTask = nil
@@ -526,6 +582,21 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         authenticate(.setFaceUnlock(enabled))
     }
 
+    func profileAccess(_ face: SavedFace) throws -> Set<String>? {
+        try faceLibrary.read(face.id).allowedApps
+    }
+
+    func saveAccess(_ apps: Set<String>?, for face: SavedFace, completion: @escaping (Bool) -> Void) {
+        authenticate(.manageFaces) { [weak self] in
+            guard let self else { return }
+            do {
+                try self.faceLibrary.setAccess(apps, for: face.id)
+                self.revokeGrants()
+                completion(true)
+            } catch { completion(false) }
+        }
+    }
+
     func manageFaces(_ perform: @escaping () -> Void) {
         if faceUnlockEnabled {
             authenticate(.manageFaces, onApproval: perform)
@@ -536,12 +607,17 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
 
     private func authenticate(_ intent: Intent, onApproval: (() -> Void)? = nil) {
         guard suspended.isEmpty, let request = access.begin(intent) else { return }
+        cancelReveal()
         if case let .open(id) = intent, faceUnlockEnabled {
             let profiles: [RegisteredFace]
             let unavailable: String?
             do {
                 let result = try faceLibrary.unlockProfiles()
-                profiles = result.profiles
+                profiles = result.profiles.filter { $0.profile.allows(id) }
+                if profiles.isEmpty && !result.profiles.isEmpty {
+                    systemAuth(request)
+                    return
+                }
                 if result.unreadable.isEmpty {
                     let reason = result.needsPIN.isEmpty ? uiText("Chưa có khuôn mặt đã đăng ký.", "No registered faces.") :
                         uiText("Vào Brave Guard → Khuôn mặt → Đặt PIN để dùng hồ sơ này.", "Open Brave Guard → Faces → Set PIN to enable your profile.")
@@ -596,7 +672,7 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         case .openSettings: reason = uiText("Mở giao diện quản lý Brave Guard.", "Open Brave Guard settings.")
         case .manageFaces: reason = uiText("Thay đổi danh sách khuôn mặt được phép mở ứng dụng.", "Change which faces can unlock protected apps.")
         case let .setFaceUnlock(enabled):
-            reason = enabled ? uiText("Cho phép tất cả mẫu khuôn mặt đã đăng ký mở ứng dụng được bảo vệ bằng camera 2D.", "Allow all registered faces to unlock protected apps using the 2D camera.") : uiText("Tắt mở khóa bằng khuôn mặt.", "Turn off face unlock for protected apps.")
+            reason = enabled ? uiText("Cho phép mở ứng dụng bằng camera 2D theo quyền của từng hồ sơ.", "Enable 2D face unlock according to each profile’s app permissions.") : uiText("Tắt mở khóa bằng khuôn mặt.", "Turn off face unlock for protected apps.")
         }
         NSApp.activate(ignoringOtherApps: true)
         let prompt = explanation.isEmpty ? reason : explanation + " " + reason
@@ -629,8 +705,6 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
         note = ""
         switch request.intent {
         case let .open(id):
-            defaults.removeObject(forKey: "pinFailures")
-            defaults.removeObject(forKey: "pinNextTry")
             if let app = instance {
                 guard matchesTarget(app, id: id) else { rejectLaunch(id); return }
                 granted[id] = app
@@ -651,7 +725,7 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
             NSApp.terminate(nil)
         case let .setFaceUnlock(enabled):
             defaults.set(enabled, forKey: "faceUnlockEnabled")
-            relock(closeSettings: false)
+            revokeGrants()
         case .manageFaces, .openSettings: onApproval?()
         }
     }
@@ -687,15 +761,67 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
                 self.granted[id] = app
                 self.objectWillChange.send()
                 self.enforce()
-                self.reveal(app)
+                self.reveal(app, launched: true)
             }
         }
     }
 
-    private func reveal(_ app: NSRunningApplication) {
-        guard hasGrant(for: app) else { return }
-        if app.isHidden { _ = app.unhide() }
-        _ = app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+    private func cancelReveal() {
+        revealTask?.cancel()
+        revealTask = nil
+        revealTarget = nil
+    }
+
+    private func reveal(_ app: NSRunningApplication, launched: Bool = false) {
+        guard hasGrant(for: app), access.pending == nil else { return }
+        cancelReveal()
+        revealTarget = app
+        // Launch Services may return a process before AppKit has created its
+        // first window. Keep the next prompt from taking focus during handoff.
+        revealTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.revealTask = nil
+                    self.revealTarget = nil
+                    self.drainQueue()
+                }
+            }
+            let deadline = ProcessInfo.processInfo.systemUptime + 5
+            while !app.isFinishedLaunching && ProcessInfo.processInfo.systemUptime < deadline {
+                guard !Task.isCancelled, self.hasGrant(for: app) else { return }
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+            // Let the hide requested by willLaunch finish before activating.
+            if launched { try? await Task.sleep(for: .milliseconds(180)) }
+            for _ in 0..<2 {
+                guard !Task.isCancelled, self.hasGrant(for: app) else { return }
+                guard app.isFinishedLaunching else { break }
+                if app.isHidden { _ = app.unhide() }
+                let accepted = self.activateApp(app)
+                try? await Task.sleep(for: .milliseconds(accepted ? 180 : 90))
+                guard !Task.isCancelled, self.hasGrant(for: app) else { return }
+                if app.isActive && !app.isHidden { return }
+            }
+            // A background process may be denied direct activation. Use the
+            // Dock-style reopen path only for the same verified, live app.
+            // Never transfer its grant to the process returned by Launch Services.
+            if app.isFinishedLaunching, let id = app.bundleIdentifier,
+               let url = app.bundleURL, self.matchesTarget(app, id: id) {
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = true
+                config.createsNewApplicationInstance = false
+                self.workspace.openApplication(at: url, configuration: config) { _, _ in }
+                for _ in 0..<12 {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    guard !Task.isCancelled, self.hasGrant(for: app) else { return }
+                    if app.isActive && !app.isHidden { return }
+                }
+            }
+            let name = app.localizedName ?? "App"
+            self.report(uiText("Không đưa được \(name) lên trước. Hãy chọn ứng dụng trong Dock.",
+                               "Could not bring \(name) forward. Select it in the Dock."))
+        }
     }
 
     private func report(_ message: String) {

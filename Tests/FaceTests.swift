@@ -2,6 +2,21 @@ import Foundation
 
 @main enum FaceTests {
     static func main() {
+        let suite = "local.javis.pin-tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let firstPIN = PINAttempts(defaults: defaults, id: "first")
+        let secondPIN = PINAttempts(defaults: defaults, id: "second")
+        precondition(firstPIN.fail(now: 100) == 2)
+        precondition(secondPIN.remaining(now: 101) == 0)
+        precondition(secondPIN.fail(now: 101) == 2)
+        secondPIN.clear()
+        precondition(firstPIN.remaining(now: 101) == 1)
+        precondition(PINAttempts(defaults: defaults, id: "first").fail(now: 102) == 4)
+        firstPIN.clear()
+        precondition(firstPIN.remaining(now: 103) == 0 && firstPIN.fail(now: 104) == 2)
+        print("PASS · independent persistent PIN throttling and reset")
+
         // Different spatial textures with exactly the same overall intensity distribution.
         let side = FacePrint.side
         let vertical = (0..<side*side).map { UInt8(($0 % side) % 8 < 4 ? 40 : 180) }
@@ -17,6 +32,16 @@ import Foundation
         precondition(profile.matches([brighter, a, a]))
         precondition(!profile.matches([b, b, a]))
         precondition(!profile.matches([]))
+        var scoped = profile
+        precondition(scoped.allows("A"))
+        scoped.setAccess(["A"])
+        let restored = try! JSONDecoder().decode(FaceProfile.self, from: JSONEncoder().encode(scoped))
+        precondition(restored.isValid && restored.allows("A") && !restored.allows("B"))
+        scoped.setAccess([])
+        precondition(scoped.isValid && !scoped.allows("A"))
+        scoped.setAccess(nil)
+        precondition(scoped.isValid && scoped.allows("B"))
+        print("PASS · legacy, selected apps, no apps and unrestricted access")
         let other = FaceProfile(samples: [b,b,b])!
         var run = FaceMatchRun(profiles: [other, profile])
         for _ in 0..<11 { precondition(run.observe(a) == nil) }

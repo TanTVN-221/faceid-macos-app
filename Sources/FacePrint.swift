@@ -102,12 +102,24 @@ struct FacePrint: Codable {
 }
 
 struct FaceProfile: Codable {
-    private let version: Int
+    private var version: Int
+    private(set) var allowedApps: Set<String>?
+
+    // Older builds reject v2 instead of silently ignoring a restricted profile's rules.
+    mutating func setAccess(_ apps: Set<String>?) {
+        allowedApps = apps
+        version = apps == nil ? 1 : 2
+    }
+
+    func allows(_ app: String) -> Bool {
+        allowedApps?.contains(app) ?? (version == 1)
+    }
+
     private let samples: [FacePrint]
     var enrollmentReference: FacePrint? { samples.first }
     var pin: FacePIN?
     var isValid: Bool {
-        guard version == 1, (3...12).contains(samples.count), samples.allSatisfy({ $0.isValid }),
+        guard version == (allowedApps == nil ? 1 : 2), (3...12).contains(samples.count), samples.allSatisfy({ $0.isValid }),
               let anchor = samples.first else { return false }
         return samples.dropFirst().allSatisfy {
             $0.enrollmentEmbedding == nil || (anchor.enrollmentEmbedding != nil && anchor.matchesForEnrollment($0))

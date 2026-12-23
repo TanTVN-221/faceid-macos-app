@@ -51,3 +51,31 @@ struct FacePIN: Codable {
         return status == kCCSuccess ? Data(output) : nil
     }
 }
+
+/// A profile shares its cooldown across apps and prompts. Only its own PIN
+/// success or an owner-approved credential change resets the counter.
+struct PINAttempts {
+    let defaults: UserDefaults
+    let id: String
+    private var failuresKey: String { "pinFailures." + id }
+    private var retryKey: String { "pinNextTry." + id }
+
+    func remaining(now: TimeInterval = Date().timeIntervalSince1970) -> Int {
+        // Honor any outstanding pre-upgrade delay until its original expiry.
+        let deadline = max(defaults.double(forKey: retryKey), defaults.double(forKey: "pinNextTry"))
+        return Int(ceil(min(60, max(0, deadline - now))))
+    }
+
+    func fail(now: TimeInterval = Date().timeIntervalSince1970) -> Int {
+        let failures = min(max(0, defaults.integer(forKey: failuresKey)), 5) + 1
+        let delay = min(60, 1 << failures)
+        defaults.set(failures, forKey: failuresKey)
+        defaults.set(now + Double(delay), forKey: retryKey)
+        return delay
+    }
+
+    func clear() {
+        defaults.removeObject(forKey: failuresKey)
+        defaults.removeObject(forKey: retryKey)
+    }
+}

@@ -60,7 +60,17 @@ private struct Failure: Error { let step: String }
             prefs.removePersistentDomain(forName: suite)
         }
         prefs.set(["com.brave.Browser",a.id], forKey: "protectedApplications")
-        let guardApp = GuardApp(defaults: prefs, faceLibrary: FaceLibrary(service: suite), makeAuthContext: { auth }, tracksProcess: { app in
+        var refuseDirectActivation = false
+        var activationRefused = false
+        var prematureActivation = false
+        let guardApp = GuardApp(defaults: prefs, faceLibrary: FaceLibrary(service: suite), makeAuthContext: { auth }, activateApp: { app in
+            if !app.isFinishedLaunching { prematureActivation = true }
+            if refuseDirectActivation {
+                activationRefused = true
+                return false
+            }
+            return app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        }, tracksProcess: { app in
             targets.contains { $0.id == app.bundleIdentifier && $0.url == app.bundleURL?.resolvingSymlinksInPath() }
         })
         guardApp.applicationDidFinishLaunching(Notification(name:.init("probe")))
@@ -135,9 +145,14 @@ private struct Failure: Error { let step: String }
         try await wait("switch to unprotected C locks A only") {
             other.isActive && first.isHidden && !guardApp.hasGrant(for:first) && guardApp.hasGrant(for:second)
         }
+        refuseDirectActivation = true
         guardApp.openApplication(a.id)
         auth.answer(true)
-        try await wait("A reopened") { first.isActive && guardApp.hasGrant(for:first) }
+        try await wait("A reauthorized") { guardApp.hasGrant(for:first) }
+        try await wait("A visible after activation refusal") { !first.isHidden }
+        try await wait("A foreground after activation refusal") { first.isActive }
+        refuseDirectActivation = false
+        guard activationRefused else { throw Failure(step:"activation refusal not exercised") }
         try await activateFixture(second)
         try await wait("switch to protected B locks A only") {
             second.isActive && first.isHidden && !guardApp.hasGrant(for:first) && guardApp.hasGrant(for:second)
@@ -214,17 +229,34 @@ private struct Failure: Error { let step: String }
         guardApp.openApplication(a.id)
         guard auth.reply != nil && newA() == nil else { throw Failure(step:"started before approval") }
         auth.answer(true)
-        try await wait("approved launch A") {
+        try await wait("approved launch A ready") {
             guard let instance = newA() else { return false }
-            // Launch Services can hand us a process before its first window and activation.
-            return instance.isFinishedLaunching && instance.isActive && !instance.isHidden
-                && guardApp.hasGrant(for: instance) && auth.reply == nil
+            return instance.isFinishedLaunching && guardApp.hasGrant(for: instance) && auth.reply == nil
         }
+        try await wait("cold launch A visible") { newA()?.isHidden == false }
+        try await wait("cold launch A foreground") { newA()?.isActive == true }
+        guard !prematureActivation else { throw Failure(step:"activated before launch finished") }
+        print("PASS · activation retry and cold launch readiness")
         guardApp.lockNow()
-        try await wait("hide relaunched A") { newA()?.isHidden == true && auth.reply == nil }
-        // macOS may deliver the preceding reveal's notification after a manual lock.
-        guard let inactive = newA(), !inactive.isActive else { throw Failure(step:"A still active") }
+        // Deliver the previous activation while AppKit is still processing hide().
+        guard let closing = newA() else { throw Failure(step:"missing relaunched A") }
+        center.post(name: NSWorkspace.didActivateApplicationNotification, object: NSWorkspace.shared,
+                    userInfo: [NSWorkspace.applicationUserInfoKey: closing])
+        guard auth.reply == nil else { throw Failure(step:"late activation reopened auth after lock") }
+        try await wait("hide and revoke relaunched A") {
+            guard let instance = newA() else { return false }
+            return instance.isHidden && !guardApp.hasGrant(for:instance) && auth.reply == nil
+        }
+        // AppKit may keep a hidden app active until another window takes focus.
+        // Establish a real background state before replaying stale notifications
+        // outside the short relock interval.
+        try await activateFixture(other)
+        try await Task.sleep(for: .milliseconds(500))
+        guard let inactive = newA(), inactive.isHidden, !inactive.isActive,
+              !guardApp.hasGrant(for: inactive), auth.reply == nil else { throw Failure(step:"A did not stay locked") }
         center.post(name: NSWorkspace.didUnhideApplicationNotification, object: NSWorkspace.shared,
+                    userInfo: [NSWorkspace.applicationUserInfoKey: inactive])
+        center.post(name: NSWorkspace.didActivateApplicationNotification, object: NSWorkspace.shared,
                     userInfo: [NSWorkspace.applicationUserInfoKey: inactive])
         guard auth.reply == nil else { throw Failure(step:"background unhide reopened auth after lock") }
         guardApp.changeProtection([b], enabled: true)

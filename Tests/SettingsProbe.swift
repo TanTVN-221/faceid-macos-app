@@ -161,6 +161,7 @@ private struct Failed: Error { let check: String }
         guard SecItemAdd(old as CFDictionary, nil) == errSecSuccess else { throw Failed(check: "legacy seed") }
         let first = try library.save(profile, name: "An", pin: FacePIN("0031")!)
         let second = try library.save(profile, name: "Bình", pin: FacePIN("8542")!)
+        guard try library.read(first.id).allowedApps == [] else { throw Failed(check: "new profile starts with no apps") }
         var damaged = old
         damaged[kSecAttrAccount as String] = "damaged"
         damaged[kSecAttrLabel as String] = "Damaged fixture"
@@ -179,7 +180,7 @@ private struct Failed: Error { let check: String }
         guard let legacy = model.faces.first(where: { $0.id == "local-reference" }),
               model.needsPIN == [legacy.id], try library.unlockProfiles().needsPIN == [legacy] else { throw Failed(check: "legacy PIN required") }
         try model.setPIN(FacePIN("0012")!, for: legacy)
-        guard model.needsPIN.isEmpty, try library.unlockProfiles().profiles.contains(where: { $0.face == legacy }) else { throw Failed(check: "legacy PIN migration") }
+        guard model.needsPIN.isEmpty, try library.read(legacy.id).allowedApps == nil, try library.unlockProfiles().profiles.contains(where: { $0.face == legacy }) else { throw Failed(check: "legacy PIN migration") }
         model.prepare(second)
         guard model.canStart && model.profile?.matches([sample,sample,sample]) == true else { throw Failed(check: "select") }
         model.erase(first)
@@ -239,7 +240,7 @@ private struct Failed: Error { let check: String }
         for pose in [(0,0), (6,1), (-7,0), (1,5), (0,-5)] { feed(pose, sample) }
         guard model.pendingProfile != nil, !model.active, !model.canStart, try library.list().count == 2 else { throw Failed(check: "full scan saved before PIN") }
         try model.finishNewProfile(pin: FacePIN("0712")!)
-        guard model.outcome == true, model.profile?.pin?.matches("0712") == true, try library.list().count == 3 else { throw Failed(check: "five-pose enrollment") }
+        guard model.outcome == true, model.profile?.allowedApps == [], model.profile?.pin?.matches("0712") == true, try library.list().count == 3 else { throw Failed(check: "five-pose enrollment") }
 
         model.prepare(nil)
         model.name = "Đăng ký nhanh"
@@ -258,7 +259,7 @@ private struct Failed: Error { let check: String }
         model.saveAvailableAngles()
         try model.finishNewProfile(pin: FacePIN("0042")!)
         guard model.outcome == true, !model.active, let quick = model.selected,
-              try library.read(quick.id).pin?.matches("0042") == true,
+              try library.read(quick.id).pin?.matches("0042") == true, try library.read(quick.id).allowedApps == [],
               try library.read(quick.id).containsMatch(for: sample), try library.list().count == 4
         else { throw Failed(check: "front only save") }
 

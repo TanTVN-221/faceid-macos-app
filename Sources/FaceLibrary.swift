@@ -92,6 +92,7 @@ struct FaceLibrary {
     func save(_ profile: FaceProfile, name: String, pin: FacePIN) throws -> SavedFace {
         guard pin.isCurrent else { throw CocoaError(.validationMissingMandatoryProperty) }
         var profile = profile
+        profile.setAccess([])
         profile.pin = pin
         let face = SavedFace(id: UUID().uuidString, name: name)
         var query = base
@@ -104,9 +105,17 @@ struct FaceLibrary {
 
     func update(_ id: String, profile: FaceProfile) throws -> FaceProfile {
         var replacement = profile
-        replacement.pin = try read(id).pin
+        let previous = try read(id)
+        replacement.pin = previous.pin
+        replacement.setAccess(previous.allowedApps)
         try write(id, profile: replacement)
         return replacement
+    }
+
+    func setAccess(_ apps: Set<String>?, for id: String) throws {
+        var profile = try read(id)
+        profile.setAccess(apps)
+        try write(id, profile: profile)
     }
 
     func setPIN(_ pin: FacePIN, for id: String) throws {
@@ -119,7 +128,9 @@ struct FaceLibrary {
         guard profile.pin?.isCurrent == true else { throw CocoaError(.validationMissingMandatoryProperty) }
         var query = base
         query[kSecAttrAccount as String] = id
-        let changes = [kSecValueData as String: try JSONEncoder().encode(profile)]
+        let data = try JSONEncoder().encode(profile)
+        guard data.count < 150_000 else { throw CocoaError(.fileWriteOutOfSpace) }
+        let changes = [kSecValueData as String: data]
         try check(SecItemUpdate(query as CFDictionary, changes as CFDictionary))
     }
 
