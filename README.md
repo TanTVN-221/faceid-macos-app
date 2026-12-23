@@ -1,6 +1,6 @@
 # Brave Guard for macOS
 
-**[Download Brave Guard v0.9.0 for Apple silicon](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.9.0/BraveGuard.dmg) · [Pre-release notes](https://github.com/TanTVN-221/faceid-macos-app/releases/tag/v0.9.0) · [Build from source](#build-from-source) · By Nhật Tân**
+**[Download Brave Guard v0.9.1 for Apple silicon](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.9.1/BraveGuard.dmg) · [Pre-release notes](https://github.com/TanTVN-221/faceid-macos-app/releases/tag/v0.9.1) · [Build from source](#build-from-source) · By Nhật Tân**
 
 Brave Guard hides the windows of Mac apps you choose. Unlock an app with Touch ID or your Mac password. If you enable the camera, you can also use your face or enter a four-digit profile PIN after a failed scan.
 
@@ -8,13 +8,19 @@ Brave Guard hides the windows of Mac apps you choose. Unlock an app with Touch I
 
 > **Try each app with non-sensitive content first.** macOS may display a window before Brave Guard can hide it. An earlier test recorded two readable frames in Brave. Some apps may refuse to hide. Brave Guard can’t prevent a process from running, hide notifications, encrypt files or protect your apps when Guard is closed. Its 2D webcam check lacks the depth and infrared checks of [Apple Face ID](https://support.apple.com/en-us/102381). A photo, video or another person could fool it.
 
-## What’s new in v0.9.0
+## What’s new in v0.9.1
+
+- If Touch ID is interrupted, choose **Retry Touch ID** while the camera keeps scanning or while you type your PIN. Digits you’ve entered stay in place.
+- After a wrong PIN, a countdown shows when you can try again. The PIN field regains focus automatically. You can still use Touch ID, your Mac password or another eligible profile while you wait.
+- Changing a PIN or deleting a profile cancels an unlock already in progress. Reopen the app to authenticate with the updated profiles.
+
+### Profile permissions in v0.9.0
 
 Each face profile can have its own list of allowed apps. For example, a guest can unlock Brave with their face or PIN while Mail stays restricted to you. Lock already open apps before handing over your Mac.
 
 ## 1. Install Brave Guard
 
-On an **Apple silicon Mac running macOS 13 or later**, [download BraveGuard.dmg](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.9.0/BraveGuard.dmg). This pre-release is ad-hoc signed. macOS may prevent it from opening.
+On an **Apple silicon Mac running macOS 13 or later**, [download BraveGuard.dmg for v0.9.1](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.9.1/BraveGuard.dmg). This pre-release is ad-hoc signed. macOS may prevent it from opening.
 
 If you’re upgrading from v0.8.1, review existing profiles in **Faces → Access**. Older versions can’t read restricted profiles.
 

@@ -324,12 +324,18 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
     func credentialChanged(_ id: String) {
         PINAttempts(defaults: defaults, id: id).clear()
         revokeGrants()
+        drainQueue()
     }
 
     // A settings edit ends all open sessions. Requests queued behind owner
     // authentication still go through drainQueue and read the updated Keychain.
     private func revokeGrants() {
         cancelReveal()
+        // An open prompt or pending launch may still carry a credential
+        // snapshot from before the edit. Keep unrelated queued apps in order.
+        if case let .open(id)? = access.pending?.intent ?? access.launching?.intent {
+            revoke(id)
+        }
         for app in granted.values { markRelocking(app) }
         granted.removeAll()
         access.revokeGrants()

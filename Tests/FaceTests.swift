@@ -12,6 +12,8 @@ import Foundation
         precondition(secondPIN.fail(now: 101) == 2)
         secondPIN.clear()
         precondition(firstPIN.remaining(now: 101) == 1)
+        precondition(firstPIN.delay(now: 101.75) == 0.25 && firstPIN.remaining(now: 101.75) == 1)
+        precondition(firstPIN.delay(now: 102) == 0)
         precondition(PINAttempts(defaults: defaults, id: "first").fail(now: 102) == 4)
         firstPIN.clear()
         precondition(firstPIN.remaining(now: 103) == 0 && firstPIN.fail(now: 104) == 2)

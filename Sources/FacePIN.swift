@@ -61,9 +61,13 @@ struct PINAttempts {
     private var retryKey: String { "pinNextTry." + id }
 
     func remaining(now: TimeInterval = Date().timeIntervalSince1970) -> Int {
+        Int(ceil(delay(now: now)))
+    }
+
+    func delay(now: TimeInterval = Date().timeIntervalSince1970) -> TimeInterval {
         // Honor any outstanding pre-upgrade delay until its original expiry.
         let deadline = max(defaults.double(forKey: retryKey), defaults.double(forKey: "pinNextTry"))
-        return Int(ceil(min(60, max(0, deadline - now))))
+        return min(60, max(0, deadline - now))
     }
 
     func fail(now: TimeInterval = Date().timeIntervalSince1970) -> Int {

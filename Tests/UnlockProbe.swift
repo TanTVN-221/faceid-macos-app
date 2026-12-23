@@ -123,6 +123,38 @@ private struct ProbeFailure: Error { let step: String }
             else { throw ProbeFailure(step: "missing unlock prompt") }
             return prompt
         }
+        // A prompt holds a snapshot of its eligible profiles. Changing a PIN
+        // must invalidate that snapshot, including callbacks already in flight.
+        let editing = ScanModel(library: library, onCredentialChange: guardApp.credentialChanged)
+        camera.receive?(.failed("fixture"))
+        let oldPrompt = try prompt()
+        try editing.setPIN(FacePIN("1024")!, for: saved)
+        await oldPrompt.verifyPIN("0123", for: saved.id)
+        guard !guardApp.hasGrant(for: brave), brave.isHidden, (try? prompt()) == nil else {
+            throw ProbeFailure(step: "PIN change left the previous unlock prompt usable")
+        }
+        try editing.setPIN(FacePIN("0123")!, for: saved)
+        guardApp.openApplication(target)
+        camera.receive?(.failed("fixture"))
+        let countdown = try prompt()
+        try await wait("Touch ID before PIN delay") { system.touchAnswer != nil }
+        await countdown.verifyPIN("9999", for: saved.id)
+        guard countdown.pinInputDisabled, countdown.pinError.contains("2") else { throw ProbeFailure(step: "initial PIN delay") }
+        countdown.showPINDelay(for: second.id)
+        guard !countdown.pinInputDisabled else { throw ProbeFailure(step: "delay followed profile switch") }
+        countdown.showPINDelay(for: saved.id)
+        try await Task.sleep(for: .milliseconds(1250))
+        guard countdown.pinError.contains("1"), system.touchAnswer != nil else {
+            throw ProbeFailure(step: "PIN delay did not tick with Touch ID available")
+        }
+        try await wait("countdown expired and PIN refocused") {
+            let panel = NSApp.windows.first { $0.delegate === countdown }
+            return !countdown.pinInputDisabled && (panel?.firstResponder as? NSTextView)?.isFieldEditor == true
+        }
+        countdown.cancel()
+        try editing.setPIN(FacePIN("0123")!, for: saved)
+        guardApp.openApplication(target)
+        print("PASS · PIN edit cancels stale prompt, live delay and focus recovery")
         let preview = AVCaptureVideoPreviewLayer()
         camera.receive?(.preview(preview))
         try await wait("native preview mounted in scan dial") {
@@ -157,6 +189,9 @@ private struct ProbeFailure: Error { let step: String }
         guard brave.isHidden, !guardApp.hasGrant(for: brave), let touch = system.touchAnswer else {
             throw ProbeFailure(step: "stale Touch ID reply or missing concurrent authentication")
         }
+        // Consume the fixture's one-shot reply before the next window opens.
+        // Otherwise its readiness check can pick up this completed attempt.
+        system.touchAnswer = nil
         touch(true, nil)
         try await wait("Touch ID alone reveals Brave") { guardApp.hasGrant(for: brave) && !brave.isHidden }
         guard camera.receive == nil else { throw ProbeFailure(step: "Touch ID left camera on") }
@@ -171,6 +206,14 @@ private struct ProbeFailure: Error { let step: String }
         cancelTouch(false, nil)
         try await Task.sleep(nanoseconds: 100_000_000)
         guard camera.receive != nil, !guardApp.hasGrant(for: brave) else { throw ProbeFailure(step: "cancelling Touch ID interrupted camera") }
+        let retry = try prompt()
+        guard retry.canRetryTouchID else { throw ProbeFailure(step: "no Touch ID retry while camera is running") }
+        retry.retryTouchID()
+        try await wait("retry attaches embedded Touch ID") { system.touchAnswer != nil }
+        cancelTouch(true, nil)
+        try await Task.sleep(for: .milliseconds(100))
+        guard !retry.canRetryTouchID, camera.receive != nil, system.evaluatedWithVisibleIcon,
+              !guardApp.hasGrant(for: brave) else { throw ProbeFailure(step: "old Touch ID reply after retry") }
         for _ in 0..<5 { camera.receive?(.frame(a, "test")) }
         camera.receive?(.frame(b, "transient mismatch"))
         frames(a)
@@ -213,7 +256,16 @@ private struct ProbeFailure: Error { let step: String }
               let editor = pinWindow?.firstResponder as? NSTextView, editor.isFieldEditor
         else { throw ProbeFailure(step: "PIN autofocus and embedded Touch ID after timeout") }
         editor.insertText("01", replacementRange: NSRange(location: NSNotFound, length: 0))
-        touchOnPIN(true, nil)
+        system.touchAnswer = nil
+        touchOnPIN(false, nil)
+        try await wait("Touch ID retry on PIN form") { cold.canRetryTouchID }
+        cold.retryTouchID()
+        try await wait("Touch ID resumes while typing") { system.touchAnswer != nil }
+        guard editor.string.count == 2, system.evaluatedWithVisibleIcon, let resumedTouch = system.touchAnswer else {
+            throw ProbeFailure(step: "retry interrupted PIN entry")
+        }
+        system.touchAnswer = nil
+        resumedTouch(true, nil)
         try await wait("Touch ID while typing PIN reveals Brave") { guardApp.hasGrant(for: brave) && !brave.isHidden }
         guardApp.lockNow()
         guardApp.openApplication(target)
@@ -250,7 +302,7 @@ private struct ProbeFailure: Error { let step: String }
         guard pinPrompt.enteringPIN, pinPrompt.pinFaces.count == 2, camera.receive == nil,
               system.count == 0, brave.isHidden else { throw ProbeFailure(step: "mismatch must offer both fallbacks") }
         await pinPrompt.verifyPIN("8542", for: saved.id)
-        guard !guardApp.hasGrant(for: brave), pinPrompt.pinError.contains("chưa đúng") else { throw ProbeFailure(step: "wrong profile PIN") }
+        guard !guardApp.hasGrant(for: brave), pinPrompt.pinError.contains(uiText("chưa đúng", "Incorrect")) else { throw ProbeFailure(step: "wrong profile PIN") }
         await pinPrompt.verifyPIN("0123", for: saved.id)
         guard !guardApp.hasGrant(for: brave) else { throw ProbeFailure(step: "PIN cooldown ignored") }
         try await Task.sleep(nanoseconds: 2_100_000_000)

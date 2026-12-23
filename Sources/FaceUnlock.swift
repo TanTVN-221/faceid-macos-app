@@ -19,6 +19,8 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var checkingPIN = false
     var enteringPIN: Bool { canUseSystem && !pinFaces.isEmpty }
     @Published private(set) var pinError = ""
+    private var pinCountdown: Task<Void, Never>?
+    var pinInputDisabled: Bool { checkingPIN || !pinError.isEmpty }
     static let panelWidth: CGFloat = 400
     static let scanHeight: CGFloat = 408
     var panelHeight: CGFloat {
@@ -29,6 +31,7 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
     let pinFaces: [SavedFace]
     private let makeAuthContext: () -> LAContext
     @Published private(set) var touchContext: LAContext?
+    @Published private(set) var canRetryTouchID = false
     private var touchAttempt: UUID?
     private let registered: [RegisteredFace]
     private let defaults: UserDefaults
@@ -116,7 +119,13 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
+    func retryTouchID() {
+        guard canRetryTouchID, completion != nil, scanning || enteringPIN, touchContext == nil else { return }
+        prepareTouchID()
+    }
+
     private func prepareTouchID() {
+        canRetryTouchID = false
         let auth = makeAuthContext()
         auth.touchIDAuthenticationAllowableReuseDuration = 0
         guard auth.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil),
@@ -133,12 +142,22 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
         let attempt = UUID()
         touchAttempt = attempt
         auth.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
-                            localizedReason: uiText("Chạm Touch ID để mở \(appName).", "Use Touch ID to unlock \(appName).")) { [weak self] ok, _ in
+                            localizedReason: uiText("Chạm Touch ID để mở \(appName).", "Use Touch ID to unlock \(appName).")) { [weak self] ok, error in
             DispatchQueue.main.async {
                 guard let self, self.touchAttempt == attempt, self.completion != nil else { return }
                 self.touchContext = nil
                 self.touchAttempt = nil
-                if ok { self.finish(.authorized) }
+                if ok {
+                    self.finish(.authorized)
+                } else {
+                    // Retry only on demand. Leave the camera and any typed PIN intact.
+                    switch (error as? LAError)?.code {
+                    case .biometryLockout, .biometryNotAvailable, .biometryNotEnrolled:
+                        self.canRetryTouchID = false
+                    default:
+                        self.canRetryTouchID = true
+                    }
+                }
             }
         }
     }
@@ -156,6 +175,7 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     private func stopTouchID() {
+        canRetryTouchID = false
         let touch = touchContext
         touchContext = nil
         touch?.invalidate()
@@ -192,7 +212,10 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
         preview = nil
         progress = 0
         message = reason
-        if enteringPIN && touchContext == nil { prepareTouchID() }
+        if let first = pinFaces.first {
+            showPINDelay(for: first.id)
+            if touchContext == nil { prepareTouchID() }
+        }
         resizePanel()
     }
 
@@ -203,15 +226,31 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
         window.setFrame(frame, display: true)
     }
 
-    func clearPINError() { pinError = "" }
+    func showPINDelay(for id: String, incorrect: Bool = false) {
+        pinCountdown?.cancel()
+        pinCountdown = nil
+        let attempts = PINAttempts(defaults: defaults, id: id)
+        let delay = attempts.delay()
+        guard delay > 0, completion != nil else { pinError = ""; return }
+        let seconds = Int(ceil(delay))
+        let prefix = incorrect ? uiText("PIN chưa đúng. ", "Incorrect PIN. ") : ""
+        pinError = prefix + uiText("Thử lại sau \(seconds) giây.",
+                                   seconds == 1 ? "Try again in 1 second." : "Try again in \(seconds) seconds.")
+        // Re-read the saved deadline on each boundary, even after switching
+        // profiles or reopening a prompt halfway through a second.
+        pinCountdown = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay - Double(seconds - 1)))
+            guard !Task.isCancelled else { return }
+            self?.showPINDelay(for: id, incorrect: incorrect)
+        }
+    }
 
     func verifyPIN(_ pin: String, for id: String) async {
         guard enteringPIN, completion != nil, !checkingPIN, FacePIN.accepts(pin),
               let verifier = registered.first(where: { $0.face.id == id })?.profile.pin else { return }
         let attempts = PINAttempts(defaults: defaults, id: id)
-        let wait = attempts.remaining()
-        guard wait <= 0 else {
-            pinError = uiText("Thử lại sau \(wait) giây.", "Try again in \(wait) seconds.")
+        guard attempts.remaining() == 0 else {
+            showPINDelay(for: id)
             return
         }
         checkingPIN = true
@@ -222,8 +261,8 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
             attempts.clear()
             finish(.authorized)
         } else {
-            let delay = attempts.fail()
-            pinError = uiText("PIN chưa đúng. Thử lại sau \(delay) giây.", "Incorrect PIN. Try again in \(delay) seconds.")
+            _ = attempts.fail()
+            showPINDelay(for: id, incorrect: true)
         }
     }
 
@@ -241,6 +280,8 @@ final class FaceUnlockPrompt: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func stop() {
+        pinCountdown?.cancel()
+        pinCountdown = nil
         confirmation?.cancel()
         confirmation = nil
         completion = nil
@@ -350,6 +391,13 @@ private struct UnlockView: View {
                         Text(uiText("Chạm Touch ID", "Use Touch ID")).font(.callout).foregroundStyle(.secondary)
                     }
                     .frame(minHeight: 30)
+                } else if prompt.canRetryTouchID {
+                    Button(action: prompt.retryTouchID) {
+                        Label(uiText("Thử lại Touch ID", "Retry Touch ID"), systemImage: "touchid")
+                            .font(.callout)
+                    }
+                    .buttonStyle(.link)
+                    .frame(minHeight: 30)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -366,7 +414,7 @@ private struct UnlockView: View {
                 if prompt.enteringPIN {
                     Button(uiText("Mở khóa", "Unlock"), action: submitPIN)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!FacePIN.accepts(pin) || prompt.checkingPIN)
+                        .disabled(!FacePIN.accepts(pin) || prompt.pinInputDisabled)
                 }
             }
             .padding(.horizontal, 20).frame(height: 52)
@@ -403,25 +451,32 @@ private struct UnlockView: View {
                     ForEach(prompt.pinFaces) { Text($0.name).tag($0.id) }
                 }
                 .frame(maxWidth: 250).disabled(prompt.checkingPIN)
-                .onChange(of: faceID) { _ in pin = ""; prompt.clearPINError(); focusedRow = .pin }
+                .onChange(of: faceID) { id in
+                    pin = ""
+                    prompt.showPINDelay(for: id)
+                    focusedRow = prompt.pinInputDisabled ? nil : .pin
+                }
             } else if let face = prompt.pinFaces.first {
                 Text(face.name).lineLimit(1).foregroundStyle(.secondary)
             }
             PINCells(label: uiText("PIN 4 chữ số", "4-digit PIN"), digits: $pin, focus: $focusedRow, onReturn: submitPIN)
-                .disabled(prompt.checkingPIN)
+                .disabled(prompt.pinInputDisabled)
+                .onChange(of: prompt.pinInputDisabled) { disabled in
+                    focusedRow = disabled ? nil : .pin
+                }
             if !prompt.pinError.isEmpty {
                 Label(prompt.pinError, systemImage: "exclamationmark.circle")
-                    .font(.callout).foregroundStyle(.red)
+                    .font(.callout).monospacedDigit().foregroundStyle(.red)
             }
         }
         .frame(maxWidth: .infinity)
         .onAppear {
-            focusedRow = .pin
+            focusedRow = prompt.pinInputDisabled ? nil : .pin
         }
     }
 
     private func submitPIN() {
-        guard FacePIN.accepts(pin), !prompt.checkingPIN else { return }
+        guard FacePIN.accepts(pin), !prompt.pinInputDisabled else { return }
         let candidate = pin, id = faceID
         pin = ""
         Task { await prompt.verifyPIN(candidate, for: id) }
