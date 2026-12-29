@@ -130,7 +130,7 @@ private struct SettingsView: View {
                 }.background(paper)
             }
         }
-        .sheet(item: $navigation.accessFace) { face in
+        .sheet(item: $navigation.accessFace, onDismiss: { scan.refresh() }) { face in
             ProfileAccessView(owner: owner, face: face)
         }
         .sheet(item: $navigation.pinFace) { face in
@@ -146,6 +146,7 @@ private struct SettingsView: View {
 
     private func nav(_ title: String, _ icon: String, _ page: SettingsPage) -> some View {
         Button {
+            if page == .faces { scan.refresh() }
             navigation.page = page
             owner.objectWillChange.send()
         } label: {
@@ -182,19 +183,25 @@ private struct SettingsView: View {
                 ScrollView {
                     VStack(spacing: 0) {
                         ForEach(scan.faces) { face in
-                            HStack(spacing: 12) {
+                            let access = scan.accessStatus[face.id] ?? .unreadable
+                            HStack(spacing: 8) {
                                 Image(systemName: "person.crop.circle.fill").font(.title).foregroundStyle(Color.accentColor)
-                                Text(face.name).font(.headline).lineLimit(2)
-                                Spacer()
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(face.name).font(.headline).lineLimit(1).help(face.name)
+                                    Text(access.summary(protected: owner.selected))
+                                        .font(.caption).lineLimit(2)
+                                        .foregroundStyle(access == .unreadable || access == .needsPIN ? Color.orange : .secondary)
+                                }
+                                Spacer(minLength: 0)
                                 Button(uiText("Quyền", "Access")) { navigation.accessFace = face }
-                                    .disabled(scan.needsPIN.contains(face.id))
-                                Button(scan.needsPIN.contains(face.id) ? uiText("Đặt PIN", "Set PIN") : uiText("Mã PIN", "PIN")) { owner.manageFaces { navigation.pinFace = face } }
+                                    .disabled(access == .needsPIN)
+                                Button(access == .needsPIN ? uiText("Đặt PIN", "Set PIN") : uiText("Mã PIN", "PIN")) { owner.manageFaces { navigation.pinFace = face } }
                                 Button(uiText("Cập nhật góc", "Update angles")) { owner.manageFaces { presentScan(face, updatingAngles: true) } }
-                                    .disabled(scan.needsPIN.contains(face.id))
+                                    .disabled(access == .needsPIN)
                                 Button(uiText("So sánh", "Compare")) { presentScan(face) }
                                 Button { deleting = face } label: { Image(systemName: "trash") }
                                     .help(uiText("Xóa ", "Delete ") + face.name).accessibilityLabel(uiText("Xóa ", "Delete ") + face.name)
-                            }.padding(.vertical, 12)
+                            }.controlSize(.small).padding(.vertical, 12)
                             Divider()
                         }
                     }
@@ -328,12 +335,51 @@ struct FacePINEditor: View {
 
 }
 
+extension ProfileAccessStatus {
+    func summary(protected: Set<String>) -> String {
+        switch self {
+        case .all: return uiText("Tất cả ứng dụng", "All apps")
+        case .needsPIN: return uiText("Cần PIN 4 số", "Needs 4-digit PIN")
+        case .unreadable: return uiText("Không đọc được hồ sơ", "Profile unreadable")
+        case .limited(let ids):
+            if ids.isEmpty { return uiText("Chưa cấp quyền", "No apps") }
+            let active = ids.intersection(protected).count
+            let inactive = ids.count - active
+            let count = uiText("\(active) ứng dụng", active == 1 ? "1 app" : "\(active) apps")
+            return inactive == 0 ? count : count + uiText(" · \(inactive) đã tắt bảo vệ", " · \(inactive) protection off")
+        }
+    }
+}
+
+struct ProfileAccessDraft {
+    private let saved: Set<String>?
+    let appIDs: Set<String>
+    var all: Bool
+    var allowed: Set<String>
+    var value: Set<String>? { all ? nil : allowed }
+    var changed: Bool { saved != value }
+
+    init(saved: Set<String>?, protected: Set<String>) {
+        self.saved = saved
+        all = saved == nil
+        allowed = saved ?? protected
+        // Keep previously allowed apps available for undo, even with protection off.
+        appIDs = protected.union(allowed)
+    }
+
+    mutating func clear() {
+        all = false
+        allowed.removeAll()
+    }
+}
+
 private struct ProfileAccessView: View {
     @ObservedObject var owner: GuardApp
     let face: SavedFace
     @Environment(\.dismiss) private var dismiss
-    @State private var all = false
-    @State private var allowed = Set<String>()
+    @State private var draft = ProfileAccessDraft(saved: [], protected: [])
+    @State private var apps = [AppTarget]()
+    @State private var search = ""
     @State private var loaded = false
     @State private var error = ""
 
@@ -341,35 +387,26 @@ private struct ProfileAccessView: View {
         VStack(alignment: .leading, spacing: 14) {
             Label(face.name, systemImage: "person.crop.circle.fill").font(.title2.bold()).lineLimit(2)
             Text(uiText("Quyền mở bằng khuôn mặt và PIN", "Face and PIN access")).font(.headline)
-            Toggle(uiText("Tất cả ứng dụng hiện tại và sau này", "All current and future protected apps"), isOn: $all)
+            Toggle(uiText("Tất cả ứng dụng hiện tại và sau này", "All current and future protected apps"), isOn: $draft.all)
                 .toggleStyle(.switch).disabled(!loaded)
             if loaded {
-                let apps = owner.selected.union(allowed).map(owner.target).sorted {
-                    $0.name.localizedStandardCompare($1.name) == .orderedAscending
-                }
-                if all {
+                if draft.all {
                     Text(uiText("Hồ sơ này có thể mở mọi ứng dụng được bảo vệ, kể cả ứng dụng thêm sau này.",
                                 "This profile can unlock every protected app, including apps you add later."))
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 } else if apps.isEmpty {
                     Text(uiText("Chưa có ứng dụng được bảo vệ.", "No protected apps yet."))
                 } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            ForEach(apps) { app in
-                                Toggle(isOn: Binding(get: { allowed.contains(app.id) }, set: { enabled in
-                                    if enabled { allowed.insert(app.id) } else { allowed.remove(app.id) }
-                                })) {
-                                    Text(app.name).lineLimit(1)
-                                    if !owner.isProtected(app.id) { Text(uiText("Đã tắt bảo vệ", "Protection off")) }
-                                }.help(app.id)
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                    }.frame(height: min(154, CGFloat(apps.count * 30 + 16)))
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                    appList
                 }
-                if !all && allowed.isEmpty {
-                    Text(uiText("Hồ sơ này sẽ không mở được ứng dụng nào.", "This profile won’t unlock any apps.")).foregroundStyle(.orange)
+                HStack {
+                    let status = draft.value.map(ProfileAccessStatus.limited) ?? .all
+                    Text(status.summary(protected: owner.selected)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(uiText("Bỏ chọn tất cả", "Clear all")) {
+                        draft.clear()
+                        search = ""
+                    }.buttonStyle(.link).disabled(draft.value == [])
                 }
             }
             Spacer(minLength: 0)
@@ -381,20 +418,56 @@ private struct ProfileAccessView: View {
                 Spacer()
                 Button(uiText("Hủy", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(uiText("Lưu", "Save")) {
-                    owner.saveAccess(all ? nil : allowed, for: face) { ok in
+                    owner.saveAccess(draft.value, for: face) { ok in
                         if ok { dismiss() }
                         else { error = uiText("Không lưu được quyền.", "Could not save permissions.") }
                     }
-                }.disabled(!loaded).keyboardShortcut(.defaultAction)
+                }.disabled(!loaded || !draft.changed).keyboardShortcut(.defaultAction)
             }
-        }.padding(24).frame(width: 430, height: 446).background(Color(nsColor: .windowBackgroundColor))
+        }.padding(24).frame(width: 430).frame(minHeight: 420).background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
+            guard !loaded else { return }
             do {
                 let saved = try owner.profileAccess(face)
-                all = saved == nil
-                allowed = saved ?? owner.selected
+                draft = ProfileAccessDraft(saved: saved, protected: owner.selected)
+                apps = draft.appIDs.map(owner.target).sorted {
+                    $0.name.localizedStandardCompare($1.name) == .orderedAscending
+                }
                 loaded = true
             } catch { self.error = uiText("Không đọc được hồ sơ.", "Could not read profile.") }
+        }
+    }
+
+    private var appList: some View {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = apps.filter {
+            query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)
+        }
+        return VStack(spacing: 8) {
+            if apps.count > 5 {
+                TextField(uiText("Tìm ứng dụng", "Search apps"), text: $search)
+                    .textFieldStyle(.roundedBorder)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if matches.isEmpty {
+                        Text(uiText("Không tìm thấy ứng dụng.", "No matching apps.")).foregroundStyle(.secondary)
+                    }
+                    ForEach(matches) { app in
+                        Toggle(isOn: Binding(get: { draft.allowed.contains(app.id) }, set: { enabled in
+                            if enabled { draft.allowed.insert(app.id) } else { draft.allowed.remove(app.id) }
+                        })) {
+                            HStack {
+                                Text(app.name).lineLimit(1)
+                                if !owner.isProtected(app.id) {
+                                    Text(uiText("Đã tắt bảo vệ", "Protection off")).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }.help(app.id)
+                    }
+                }.padding(12)
+            }.frame(height: min(154, CGFloat(apps.count * 30 + 16)))
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
         }
     }
 }

@@ -15,26 +15,50 @@ extension AutoLock {
     }
 }
 
+enum AppFilter {
+    case all, protected, unlocked
+
+    func results(in apps: [AppTarget], protected: Set<String>, unlocked: Set<String>, query: String) -> [AppTarget] {
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return apps.filter { app in
+            if self != .all && !protected.contains(app.id) { return false }
+            if self == .unlocked && !unlocked.contains(app.id) { return false }
+            return search.isEmpty || app.name.localizedCaseInsensitiveContains(search) || app.id.localizedCaseInsensitiveContains(search)
+        }.sorted {
+            if protected.contains($0.id) != protected.contains($1.id) { return protected.contains($0.id) }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+}
+
 struct ApplicationsView: View {
     @ObservedObject var owner: GuardApp
     @State private var catalog = [AppTarget]()
     @State private var query = ""
+    @State private var filter = AppFilter.all
     @State private var loading = true
     @State private var selectionNotice = ""
 
-    private var visible: [AppTarget] {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var available: [AppTarget] {
         var all = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, $0) })
         for id in owner.selected { all[id] = owner.target(id) }
-        return all.values.filter {
-            search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search)
-        }.sorted {
-            if owner.isProtected($0.id) != owner.isProtected($1.id) { return owner.isProtected($0.id) }
-            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        return Array(all.values)
+    }
+
+    private var emptyMessage: String {
+        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return uiText("Không tìm thấy ứng dụng trong danh sách này.", "No matching apps in this list.")
+        }
+        switch filter {
+        case .unlocked: return uiText("Không có ứng dụng nào đang mở khóa.", "No apps are currently unlocked.")
+        case .protected: return uiText("Chọn Tất cả để bật bảo vệ cho ứng dụng.", "Choose All to protect an app.")
+        case .all: return uiText("Chọn Thêm để tìm ứng dụng.", "Choose Add to find an app.")
         }
     }
 
     var body: some View {
+        let unlocked = owner.selected.filter { owner.isUnlocked($0) }
+        let apps = filter.results(in: available, protected: owner.selected, unlocked: unlocked, query: query)
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text(uiText("Ứng dụng", "Applications")).font(.system(size: 28, weight: .semibold))
@@ -48,6 +72,12 @@ struct ApplicationsView: View {
                         "Use the timer to lock an app when you switch away. Content may appear briefly before its windows are hidden."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
+                Picker(uiText("Lọc ứng dụng", "Filter apps"), selection: $filter) {
+                    Text(uiText("Tất cả", "All")).tag(AppFilter.all)
+                    Text(uiText("Bảo vệ · \(owner.selected.count)", "Protected · \(owner.selected.count)")).tag(AppFilter.protected)
+                    Text(uiText("Đã mở khóa · \(unlocked.count)", "Unlocked · \(unlocked.count)")).tag(AppFilter.unlocked)
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField(uiText("Tìm ứng dụng", "Search apps"), text: $query).textFieldStyle(.plain)
@@ -56,15 +86,12 @@ struct ApplicationsView: View {
                             .buttonStyle(.plain).accessibilityLabel(uiText("Xóa tìm kiếm", "Clear search"))
                     }
                 }.padding(7).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                Text(uiText("Đã chọn \(owner.selected.count)", "\(owner.selected.count) selected")).foregroundStyle(.secondary)
-                    .monospacedDigit()
             }
-            let apps = visible
             ScrollView {
                 LazyVStack(spacing: 0) {
                     if apps.isEmpty {
-                        if loading { ProgressView().controlSize(.small).padding() }
-                        else { Text(uiText("Không tìm thấy ứng dụng.", "No matching apps.")).foregroundStyle(.secondary).padding() }
+                        if loading && filter == .all { ProgressView().controlSize(.small).padding() }
+                        else { Text(emptyMessage).foregroundStyle(.secondary).padding() }
                     }
                     ForEach(apps) { target in
                         ApplicationRow(owner: owner, app: target)
@@ -74,9 +101,10 @@ struct ApplicationsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-            let note = selectionNotice.isEmpty ? owner.statusMessage : selectionNotice
+            let warning = !owner.hideFailures.isEmpty
+            let note = warning || selectionNotice.isEmpty ? owner.statusMessage : selectionNotice
             Text(note.isEmpty ? uiText("Các thay đổi cần Touch ID hoặc mật khẩu Mac.", "Changes require Touch ID or your Mac password.") : note)
-                .font(.callout).foregroundStyle(.secondary).lineLimit(2).help(note)
+                .font(.callout).foregroundStyle(warning ? Color.orange : .secondary).lineLimit(2).help(note)
         }
         .task {
             let found = await Task.detached(priority: .userInitiated) { AppTarget.discover() }.value
@@ -124,6 +152,17 @@ private struct ApplicationRow: View {
                     Text(uiText("Không thể ẩn cửa sổ", "Could not hide windows")).foregroundStyle(.orange).font(.caption)
                 } else if app.url == nil {
                     Text(uiText("Không tìm thấy · Thêm lại", "Missing · Add again")).foregroundStyle(.orange).font(.caption)
+                } else if unlocked, owner.secondsUntilLock(app.id) != nil {
+                    // Only a visible row with an active deadline needs a clock.
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        if let seconds = owner.secondsUntilLock(app.id) {
+                            let time = String(format: "%d:%02d", seconds / 60, seconds % 60)
+                            let text = seconds == 0 ? uiText("Đang khóa…", "Locking…") :
+                                uiText("Khóa sau \(time)", "Locks in \(time)")
+                            Label(text, systemImage: "timer").font(.caption).monospacedDigit()
+                                .foregroundStyle(seconds <= 10 ? Color.orange : .secondary)
+                        }
+                    }
                 } else if selected {
                     Label(unlocked ? uiText("Đã mở khóa", "Unlocked") : uiText("Đã khóa", "Locked"),
                           systemImage: unlocked ? "lock.open" : "lock.fill")
@@ -153,6 +192,8 @@ private struct ApplicationRow: View {
                 .accessibilityValue(policy.title)
                 .help(uiText("Tự khóa khi chuyển ứng dụng. Quay lại trước hạn để hủy đếm giờ.",
                              "Auto-lock after switching apps. Return before the timer ends to cancel it."))
+            }
+            if selected && (app.url != nil || unlocked) {
                 Button(unlocked ? uiText("Khóa lại", "Lock now") : uiText("Mở…", "Open…")) {
                     if unlocked { owner.lockApplication(app.id) }
                     else { owner.openApplication(app.id) }

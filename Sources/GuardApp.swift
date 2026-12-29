@@ -72,6 +72,10 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
     func isProtected(_ id: String) -> Bool { selected.contains(id) }
     func autoLock(for id: String) -> AutoLock { autoLocks[id] ?? .off }
     func isUnlocked(_ id: String) -> Bool { granted[id].map(hasGrant) == true }
+    func secondsUntilLock(_ id: String) -> Int? {
+        guard isUnlocked(id) else { return nil }
+        return access.secondsUntilLock(id, now: ProcessInfo.processInfo.systemUptime)
+    }
     private var running: [NSRunningApplication] {
         workspace.runningApplications.filter {
             guard let id = $0.bundleIdentifier, selected.contains(id), !$0.isTerminated,
@@ -455,10 +459,13 @@ final class GuardApp: NSObject, NSApplicationDelegate, NSMenuDelegate, Observabl
 
     private func switched(to pid: pid_t) {
         guard !autoLocks.isEmpty, !granted.isEmpty else { return }
+        let previous = access.deadlines
         let expired = access.switched(to: pid, rules: autoLocks, now: ProcessInfo.processInfo.systemUptime)
         if !expired.isEmpty {
             removeGrants(expired)
             enforce()
+        } else if previous != access.deadlines {
+            objectWillChange.send()
         }
     }
 

@@ -94,6 +94,8 @@ private struct Failed: Error { let check: String }
     @MainActor private static func verify(_ app: NSApplication, library: FaceLibrary, auth: SettingsAuth, owner: GuardApp) async throws {
         defer { for face in (try? library.list()) ?? [] { try? library.delete(face.id) } }
         try await Task.sleep(nanoseconds: 400_000_000)
+        try verifyProfiles(library: library, owner: owner)
+        print("PASS · permission summaries, reversible edits and isolated enrollment sessions")
         func showsSettings() -> Bool { app.windows.contains { $0.isVisible && $0.title == "Brave Guard" } }
         guard auth.reply != nil, !showsSettings() else { throw Failed(check: "unguarded startup") }
         auth.answer(false)
@@ -149,6 +151,26 @@ private struct Failed: Error { let check: String }
         window.performClose(nil)
         guard !window.isVisible else { throw Failed(check: "close") }
 
+        let config = NSWorkspace.OpenConfiguration()
+        _ = try await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config)
+        for _ in 0..<30 {
+            if auth.reply != nil {
+                guard !window.isVisible else { throw Failed(check: "reopen exposed settings") }
+                auth.answer(true)
+                try await Task.sleep(nanoseconds: 150_000_000)
+                guard showsSettings(), window.contentView == nil else { throw Failed(check: "approved reopen") }
+                guard let menu = app.delegate as? GuardApp else { throw Failed(check: "missing app delegate") }
+                _ = menu.perform(NSSelectorFromString("showFaceScan"))
+                guard auth.reply != nil, !showsSettings() else { throw Failed(check: "menu shortcut bypassed gate") }
+                auth.answer(false)
+                return
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        throw Failed(check: "reopen through Launch Services")
+    }
+
+    @MainActor private static func verifyProfiles(library: FaceLibrary, owner: GuardApp) throws {
         let side = FacePrint.side
         let pixels = (0..<side*side).map { UInt8(($0 % side) % 8 < 4 ? 40 : 180) }
         let sample = FacePrint(pixels: pixels)!
@@ -170,6 +192,25 @@ private struct Failed: Error { let check: String }
         owner.checkFaceAccess()
         guard owner.statusMessage.contains("Damaged fixture"), !owner.statusMessage.contains(second.name)
         else { throw Failed(check: "settings should identify only the unreadable profile") }
+        let list = ScanModel(library: library)
+        guard list.accessStatus["damaged"] == .unreadable,
+              list.accessStatus[first.id] == .limited([]),
+              list.accessStatus["local-reference"] == .needsPIN else { throw Failed(check: "initial permission summaries") }
+        try library.setAccess(["mail", "notes"], for: first.id)
+        list.refresh()
+        guard list.accessStatus[first.id] == .limited(["mail", "notes"]) else { throw Failed(check: "access summary refresh") }
+        var draft = ProfileAccessDraft(saved: ["mail", "notes"], protected: ["mail", "brave"])
+        guard !draft.changed else { throw Failed(check: "unchanged selection allows save") }
+        draft.allowed.remove("notes")
+        guard draft.changed, draft.appIDs.contains("notes"), draft.value == ["mail"] else { throw Failed(check: "disabled app disappeared when unchecked") }
+        draft.allowed.insert("notes")
+        guard !draft.changed else { throw Failed(check: "undo should disable save") }
+        draft.all = true
+        guard draft.changed, draft.value == nil else { throw Failed(check: "unrestricted selection") }
+        draft.clear()
+        guard draft.value == [], draft.appIDs.count == 3 else { throw Failed(check: "clear altered available apps") }
+        let unlimited = ProfileAccessDraft(saved: nil, protected: ["mail"])
+        guard !unlimited.changed, unlimited.all, unlimited.allowed == ["mail"] else { throw Failed(check: "legacy permissions") }
         try library.delete("damaged")
         let camera = EnrollmentCamera()
         let model = ScanModel(library: library, makeCapture: { purpose in
@@ -178,9 +219,10 @@ private struct Failed: Error { let check: String }
         })
         guard model.faces.map(\.name) == ["An", "Bình", "Mẫu khuôn mặt ban đầu"] else { throw Failed(check: "profile list") }
         guard let legacy = model.faces.first(where: { $0.id == "local-reference" }),
-              model.needsPIN == [legacy.id], try library.unlockProfiles().needsPIN == [legacy] else { throw Failed(check: "legacy PIN required") }
+              model.accessStatus[legacy.id] == .needsPIN, try library.unlockProfiles().needsPIN == [legacy] else { throw Failed(check: "legacy PIN required") }
         try model.setPIN(FacePIN("0012")!, for: legacy)
-        guard model.needsPIN.isEmpty, try library.read(legacy.id).allowedApps == nil, try library.unlockProfiles().profiles.contains(where: { $0.face == legacy }) else { throw Failed(check: "legacy PIN migration") }
+        guard model.accessStatus[legacy.id] == .all else { throw Failed(check: "legacy access after PIN") }
+        guard try library.read(legacy.id).allowedApps == nil, try library.unlockProfiles().profiles.contains(where: { $0.face == legacy }) else { throw Failed(check: "legacy PIN migration") }
         model.prepare(second)
         guard model.canStart && model.profile?.matches([sample,sample,sample]) == true else { throw Failed(check: "select") }
         model.erase(first)
@@ -212,10 +254,16 @@ private struct Failed: Error { let check: String }
         model.mode = .five
         try model.setPIN(FacePIN("0123")!, for: second)
         model.start()
+        let previousSession = camera.receive
         feed(angles[0], sample)
         model.end()
         guard try !library.read(second.id).containsMatch(for: sidePrint) else { throw Failed(check: "partial update wrote data") }
         model.start()
+        for _ in 0..<4 {
+            previousSession?(.frame(sample, "", angles: FaceAngles(yaw: 0, pitch: 0)))
+        }
+        previousSession?(.failed("Late timeout"))
+        guard model.active, model.capturedAngles == 0 else { throw Failed(check: "old camera callback affected restarted enrollment") }
         feed(angles[0], sidePrint)
         guard model.capturedAngles == 0 else { throw Failed(check: "profile update accepted another identity as the reference") }
         feed(angles[0], sample)
@@ -289,23 +337,5 @@ private struct Failed: Error { let check: String }
             throw Failed(check: "nine angles must still require PIN")
         }
         model.end()
-
-        let config = NSWorkspace.OpenConfiguration()
-        _ = try await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config)
-        for _ in 0..<30 {
-            if auth.reply != nil {
-                guard !window.isVisible else { throw Failed(check: "reopen exposed settings") }
-                auth.answer(true)
-                try await Task.sleep(nanoseconds: 150_000_000)
-                guard showsSettings(), window.contentView == nil else { throw Failed(check: "approved reopen") }
-                guard let menu = app.delegate as? GuardApp else { throw Failed(check: "missing app delegate") }
-                _ = menu.perform(NSSelectorFromString("showFaceScan"))
-                guard auth.reply != nil, !showsSettings() else { throw Failed(check: "menu shortcut bypassed gate") }
-                auth.answer(false)
-                return
-            }
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
-        throw Failed(check: "reopen through Launch Services")
     }
 }

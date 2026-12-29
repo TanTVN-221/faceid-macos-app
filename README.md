@@ -1,14 +1,28 @@
 # Brave Guard for macOS
 
-**[Download Brave Guard v0.9.1 for Apple silicon](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.9.1/BraveGuard.dmg) · [Pre-release notes](https://github.com/TanTVN-221/faceid-macos-app/releases/tag/v0.9.1) · [Build from source](#build-from-source) · By Nhật Tân**
+**[Download Brave Guard v0.9.3 for Apple silicon](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.9.3/BraveGuard.dmg) · [Pre-release notes](https://github.com/TanTVN-221/faceid-macos-app/releases/tag/v0.9.3) · [Build from source](#build-from-source) · By Nhật Tân**
 
 Brave Guard hides the windows of Mac apps you choose. Unlock an app with Touch ID or your Mac password. If you enable the camera, you can also use your face or enter a four-digit profile PIN after a failed scan.
 
-![Brave Guard 0.9.0 with a one-minute delay for Brave Browser, immediate locking for Mail and auto-lock off for Notes.](docs/images/applications.png)
+![Brave Guard 0.9.3 showing three protected apps, two unlocked apps and the countdown before Brave locks.](docs/images/applications.png)
 
 > **Try each app with non-sensitive content first.** macOS may display a window before Brave Guard can hide it. An earlier test recorded two readable frames in Brave. Some apps may refuse to hide. Brave Guard can’t prevent a process from running, hide notifications, encrypt files or protect your apps when Guard is closed. Its 2D webcam check lacks the depth and infrared checks of [Apple Face ID](https://support.apple.com/en-us/102381). A photo, video or another person could fool it.
 
-## What’s new in v0.9.1
+## What’s new in v0.9.3
+
+This release includes the updated **Applications** page and all the **Faces** improvements from v0.9.2.
+
+- Use **Protected** or **Unlocked** to narrow the list. Search within either filter by app name or bundle identifier.
+- See how long an unlocked app will stay open after you switch away. The countdown turns orange in the last ten seconds.
+- Warnings about windows that couldn’t be hidden remain visible even if an earlier message is still on screen.
+
+### Profile management in v0.9.2
+
+- Check each profile’s app permissions directly under its name. Brave Guard also flags profiles that need a four-digit PIN or couldn’t be read from Keychain.
+- Search longer app lists and clear a profile’s permissions in one step. Review your changes before you save. If you undo all edits, **Save** stays disabled and your apps stay open.
+- Restarting a scan discards frames and timeout messages from the previous attempt.
+
+### Unlock improvements in v0.9.1
 
 - If Touch ID is interrupted, choose **Retry Touch ID** while the camera keeps scanning or while you type your PIN. Digits you’ve entered stay in place.
 - After a wrong PIN, a countdown shows when you can try again. The PIN field regains focus automatically. You can still use Touch ID, your Mac password or another eligible profile while you wait.
@@ -20,7 +34,7 @@ Each face profile can have its own list of allowed apps. For example, a guest ca
 
 ## 1. Install Brave Guard
 
-On an **Apple silicon Mac running macOS 13 or later**, [download BraveGuard.dmg for v0.9.1](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.9.1/BraveGuard.dmg). This pre-release is ad-hoc signed. macOS may prevent it from opening.
+On an **Apple silicon Mac running macOS 13 or later**, [download BraveGuard.dmg for v0.9.3](https://github.com/TanTVN-221/faceid-macos-app/releases/download/v0.9.3/BraveGuard.dmg). This pre-release is ad-hoc signed. macOS may prevent it from opening.
 
 If you’re upgrading from v0.8.1, review existing profiles in **Faces → Access**. Older versions can’t read restricted profiles.
 
@@ -38,6 +52,10 @@ Closing the settings window leaves Brave Guard running. To get back to it, click
 
 Brave Guard supports ordinary Mac apps with windows. It skips background helpers, menu-bar-only apps, Brave Guard itself and certain system apps such as Finder and System Settings. If you see **Could not hide windows**, the content may still be visible. Close that app manually.
 
+### Check which apps are unlocked
+
+In v0.9.3, choose **Unlocked** to see protected apps you can still use without authenticating again. Click **Lock now** beside one app to end its session. **Lock all** locks every protected app, including those outside your current search. The filter counts always show totals across all apps.
+
 ### Set an auto-lock timer
 
 Click the **timer** beside a protected app. Select a setting and confirm with Touch ID or your Mac password. Saving a change locks that app immediately. Other apps keep their own settings.
@@ -50,13 +68,15 @@ Click the **timer** beside a protected app. Select a setting and confirm with To
 
 The timer starts when another app takes the foreground. It does not count idle time while you’re still in the same app. Opening Brave Guard settings counts as a switch. Moving between other apps won’t extend a running timer. Turning off protection for an app removes its timer.
 
+In v0.9.3, **Locks in 0:42** under an app name means 42 seconds remain. The timer menu still shows the full delay you chose. When time runs out, the app leaves the **Unlocked** list.
+
 ## 3. Optional face unlock and required profile PIN
 
 Skip this section if you prefer Touch ID or your Mac password. **New profiles start with no app permissions.** Existing profiles retain their permissions, including unrestricted access for profiles from v0.8.1. Review them before sharing your Mac.
 
 Open **Faces**. The bottom of the sidebar shows the author and installed version. Select **Add face** and enter a profile name. If you already have a profile, choose **Update angles** beside its name. Updating keeps your PIN and original front-facing reference.
 
-![Faces in light mode showing Update angles, Compare and version 0.9.0.](docs/images/faces.png)
+![Faces in v0.9.2 shows An with access to all apps, Linh with no access and Minh with access to one app.](docs/images/faces.png)
 
 Choose a scan mode and click **Start scan**. Allow camera access if macOS asks.
 
@@ -85,10 +105,13 @@ Unlock and **Compare** use SFace for profiles with a front-facing SFace sample. 
 ### Choose apps for a profile
 
 1. Go to **Faces → Access** beside the profile name. If needed, set its four-digit PIN first.
-2. Leave **All current and future protected apps** off and check only the apps this person can open. Leave every box unchecked to pause face and PIN access without deleting the profile.
-3. Choose **Save** and approve with Touch ID or your Mac password.
+2. Leave **All current and future protected apps** off and check only the apps this person can open. With more than five apps, you can search by app name or bundle identifier. Searching leaves other selections intact.
+3. To pause access without deleting the profile, choose **Clear all**. This clears every selection, including apps hidden by the search.
+4. Choose **Save** and approve with Touch ID or your Mac password. **Cancel** discards your edits.
 
-<img src="docs/images/permissions.png" width="430" alt="Only Brave Browser is selected for Minh." />
+<img src="docs/images/permissions.png" width="430" alt="Minh’s Access panel shows a search field, Brave Browser selected and a Clear all button." />
+
+**All apps** includes apps you protect in the future. A number counts only currently protected apps. **Protection off** marks saved permissions that will apply again if you restore protection. To remove one, uncheck the app and save.
 
 Saving permissions, changing a PIN or deleting a profile locks all protected apps. Requests waiting during a permission change keep their order and use the saved permissions.
 

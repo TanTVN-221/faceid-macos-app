@@ -180,8 +180,20 @@ private struct ProbeFailure: Error { let step: String }
         guard system.count == 0, system.touchAnswer == nil else { throw ProbeFailure(step: "face did not cancel parallel Touch ID") }
         guardApp.lockNow()
         try await wait("relock hides") { brave.isHidden }
-        _ = brave.unhide()
-        _ = brave.activate(options: [.activateIgnoringOtherApps])
+        // A hidden fixture can still be the active process. Launch Services
+        // can coalesce a reopen at that point without sending any event.
+        if brave.isActive { NSApp.activate(ignoringOtherApps: true) }
+        try await wait("relock finished before Dock reopen") {
+            brave.isHidden && !brave.isActive && !guardApp.hasGrant(for: brave) && camera.receive == nil
+        }
+        // Direct activation from a background process can be refused, leaving
+        // only an inactive unhide. Reopen the fixture as the Dock would.
+        let reopen = NSWorkspace.OpenConfiguration()
+        reopen.activates = true
+        reopen.createsNewApplicationInstance = false
+        let fixtureURL = exe.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let reopened = try await NSWorkspace.shared.openApplication(at: fixtureURL, configuration: reopen)
+        guard reopened.isEqual(brave) else { throw ProbeFailure(step: "unexpected new fixture process") }
         try await wait("reopen starts camera") { camera.receive != nil }
         let staleFace = camera.receive
         lateTouch(true, nil)
@@ -250,10 +262,20 @@ private struct ProbeFailure: Error { let step: String }
         try await wait("cold camera timeout") { cold.canUseSystem }
         let elapsed = SuspendingClock.now - firstFrame
         print("Actual scan time after two-second startup: \(elapsed), PIN: \(cold.enteringPIN), Touch ID: \(system.touchAnswer != nil)")
-        let pinWindow = NSApp.windows.first(where: { $0.delegate === cold })
-        try await wait("PIN focus after SwiftUI layout") { (pinWindow?.firstResponder as? NSTextView)?.isFieldEditor == true }
+        guard let pinWindow = NSApp.windows.first(where: { $0.delegate === cold }) else {
+            throw ProbeFailure(step: "missing PIN window")
+        }
+        // The desktop can switch apps during the ten-second scan. Simulate
+        // returning to the window before typing or pressing the retry button.
+        if !pinWindow.isKeyWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            pinWindow.makeKeyAndOrderFront(nil)
+        }
+        try await wait("PIN focus after SwiftUI layout") {
+            pinWindow.isKeyWindow && (pinWindow.firstResponder as? NSTextView)?.isFieldEditor == true
+        }
         guard let touchOnPIN = system.touchAnswer, cold.enteringPIN,
-              let editor = pinWindow?.firstResponder as? NSTextView, editor.isFieldEditor
+              let editor = pinWindow.firstResponder as? NSTextView, editor.isFieldEditor
         else { throw ProbeFailure(step: "PIN autofocus and embedded Touch ID after timeout") }
         editor.insertText("01", replacementRange: NSRange(location: NSNotFound, length: 0))
         system.touchAnswer = nil

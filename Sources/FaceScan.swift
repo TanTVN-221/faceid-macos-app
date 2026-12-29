@@ -2,6 +2,11 @@ import AVFoundation
 import Security
 import SwiftUI
 
+/// Keep only the app permissions for the list, never the biometric samples.
+enum ProfileAccessStatus: Equatable {
+    case all, limited(Set<String>), needsPIN, unreadable
+}
+
 @MainActor
 final class ScanModel: ObservableObject {
     @Published var preview: AVCaptureVideoPreviewLayer?
@@ -14,7 +19,7 @@ final class ScanModel: ObservableObject {
     @Published var selected: SavedFace?
     @Published var name = ""
     @Published var storageIssue = false
-    @Published private(set) var needsPIN = Set<String>()
+    @Published private(set) var accessStatus = [String: ProfileAccessStatus]()
     @Published private(set) var pendingProfile: FaceProfile?
     private let library: FaceLibrary
     private let onCredentialChange: (String) -> Void
@@ -27,6 +32,7 @@ final class ScanModel: ObservableObject {
     var enrolling: Bool { selected == nil || updatingAngles }
     private let makeCapture: @MainActor (ScanPurpose) -> FrameCapture
     private var capture: FrameCapture?
+    private var captureID: UUID?
     private var enrollment = AngleEnrollment()
     private var compareRun = FaceMatchRun(profiles: [])
 
@@ -42,11 +48,19 @@ final class ScanModel: ObservableObject {
     func refresh() {
         do {
             let libraryState = try library.unlockProfiles()
-            needsPIN = Set(libraryState.needsPIN.map(\.id))
+            var status = [String: ProfileAccessStatus]()
+            for entry in libraryState.profiles {
+                status[entry.face.id] = entry.profile.allowedApps.map(ProfileAccessStatus.limited) ?? .all
+            }
+            for face in libraryState.needsPIN { status[face.id] = .needsPIN }
+            for face in libraryState.unreadable { status[face.id] = .unreadable }
+            accessStatus = status
             faces = (libraryState.profiles.map(\.face) + libraryState.needsPIN + libraryState.unreadable)
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             storageIssue = false
         } catch {
+            accessStatus = [:]
+            faces = []
             storageIssue = true
             message = uiText("Không đọc được danh sách từ Keychain. ", "Could not read profiles from Keychain. ") + error.localizedDescription
         }
@@ -82,7 +96,22 @@ final class ScanModel: ObservableObject {
         if let profile, !enrolling { compareRun = FaceMatchRun(profiles: [profile]) }
         let capture = makeCapture(enrolling ? .enrollment : .unlock)
         self.capture = capture
-        capture.start(seconds: enrolling ? 60 : 10) { [weak self] in self?.receive($0) }
+        // Resume may reuse a camera. An old frame or timeout must only apply
+        // to the attempt that requested it.
+        let id = UUID()
+        captureID = id
+        capture.start(seconds: enrolling ? 60 : 10) { [weak self] sample in
+            guard let self, self.captureID == id else { return }
+            self.receive(sample)
+        }
+    }
+
+    private func stopCapture() {
+        captureID = nil
+        capture?.stop()
+        capture = nil
+        preview = nil
+        active = false
     }
 
     private func receive(_ sample: CameraSample) {
@@ -90,13 +119,10 @@ final class ScanModel: ObservableObject {
         switch sample {
         case let .failed(reason):
             if enrolling, capturedAngles > 0 {
-                capture?.stop()
-                capture = nil
-                preview = nil
+                stopCapture()
                 enrollment.interrupt()
                 ring = enrollment.ring
                 progress = enrollment.progress
-                active = false
                 message = reason + uiText(" Chọn Tiếp tục quét để lấy các góc còn lại.", " Choose Resume scan to capture the remaining angles.")
             } else { end(reason) }
         case let .preview(layer): preview = layer
@@ -128,10 +154,7 @@ final class ScanModel: ObservableObject {
 
     private func saveEnrollment(_ newProfile: FaceProfile) {
         guard let selected else {
-            capture?.stop()
-            capture = nil
-            preview = nil
-            active = false
+            stopCapture()
             pendingProfile = newProfile
             return
         }
@@ -159,14 +182,11 @@ final class ScanModel: ObservableObject {
     }
 
     func end(_ text: String = "", result: Bool? = nil) {
-        capture?.stop()
-        capture = nil
+        stopCapture()
         enrollment = AngleEnrollment()
         ring = nil
         pendingProfile = nil
-        preview = nil
         compareRun = FaceMatchRun(profiles: [])
-        active = false
         progress = result == nil ? 0 : 1
         outcome = result
         message = text

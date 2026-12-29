@@ -51,6 +51,15 @@ private struct Failure: Error { let step: String }
             return t
         }
         let (a,b,c) = (targets[0],targets[1],targets[2])
+        let catalog = [c,b,a]
+        func results(_ filter: AppFilter, _ query: String = "") -> [String] {
+            filter.results(in: catalog, protected: [a.id, b.id], unlocked: [b.id], query: query).map(\.id)
+        }
+        guard results(.all) == [a.id,b.id,c.id], results(.protected) == [a.id,b.id],
+              results(.unlocked) == [b.id], results(.unlocked, a.name).isEmpty,
+              results(.protected, " \(b.id.uppercased()) ") == [b.id],
+              results(.all, c.name) == [c.id] else { throw Failure(step: "app filters and search") }
+        print("PASS · protected and unlocked filters, name and bundle search")
         for id in ["com.apple.finder","com.apple.dock","com.apple.loginwindow","local.javis.BraveGuard","com.apple.systempreferences"] {
             guard !AppTarget.allowed(id) else { throw Failure(step: "excluded " + id) }
         }
@@ -169,13 +178,19 @@ private struct Failure: Error { let step: String }
         try await activateFixture(other)
         try await Task.sleep(for:.milliseconds(500))
         guard guardApp.hasGrant(for:second) else { throw Failure(step:"B locked too soon") }
+        guard let remaining = guardApp.secondsUntilLock(b.id), (1...30).contains(remaining) else {
+            throw Failure(step:"no live countdown for B")
+        }
         try await activateFixture(second)
-        try await wait("return during grace") { second.isActive && auth.reply == nil && guardApp.hasGrant(for:second) }
+        try await wait("return during grace") {
+            second.isActive && auth.reply == nil && guardApp.hasGrant(for:second) && guardApp.secondsUntilLock(b.id) == nil
+        }
         try await activateFixture(other)
         let left = ProcessInfo.processInfo.systemUptime
         try await Task.sleep(for:.seconds(28))
         guard guardApp.hasGrant(for:second) else { throw Failure(step:"30-second grace shortened") }
         try await wait("B expires in background") { second.isHidden && !guardApp.hasGrant(for:second) && auth.reply == nil }
+        guard guardApp.secondsUntilLock(b.id) == nil else { throw Failure(step: "expired countdown left visible") }
         print("PASS · real app switch, immediate lock, early return, delayed lock after", ProcessInfo.processInfo.systemUptime - left, "seconds")
         guardApp.setAutoLock(.off, for:b.id)
         auth.answer(true)

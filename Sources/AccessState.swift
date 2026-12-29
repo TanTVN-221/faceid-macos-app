@@ -31,7 +31,7 @@ struct AccessRequest: Equatable {
 /// Grants belong to live process instances and are discarded with the session.
 struct AccessState {
     private var grants: [String: Set<pid_t>] = [:]
-    private var deadlines: [String: TimeInterval] = [:]
+    private(set) var deadlines: [String: TimeInterval] = [:]
     private(set) var pending: AccessRequest?
     private(set) var launching: AccessRequest?
     private var waiting = [String]()
@@ -50,6 +50,10 @@ struct AccessState {
 
     func permits(_ app: String, pid: pid_t) -> Bool {
         grants[app]?.contains(pid) == true
+    }
+
+    func secondsUntilLock(_ app: String, now: TimeInterval) -> Int? {
+        deadlines[app].map { Int(ceil(max(0, $0 - now))) }
     }
 
     /// An overdue return must reauthenticate even if the next timer tick hasn't fired yet.
